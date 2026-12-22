@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kamera</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/_fickserver/style.css">
+<style>
+body { min-height: 100vh; display: flex; flex-direction: column; }
+#view { flex: 1; position: relative; min-height: 60vh; background: #0b100e; color: #fff; display: grid; place-items: center; }
+#view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#status { padding: 20px; text-align: center; }
+</style>
+</head>
+<body data-server="kamera">
+<header class="bar"><div>
+  <h1>Kamera</h1>
+  <button id="full" class="quiet">Helskärm</button>
+  <a class="button" href="/bild.jpg" download="kamera.jpg">Spara bild</a>
+</div></header>
+<div id="view"><p id="status" role="status">Startar kameran</p><img id="live" alt="Livebild från telefonens kamera"></div>
+<script>
+const live = document.getElementById("live"), status = document.getElementById("status"), view = document.getElementById("view");
+const connect = () => { live.src = "/strom?" + Date.now(); };
+live.onload = () => { live.hidden = false; };
+live.onerror = () => { live.hidden = true; status.textContent = "Bilden försvann. Försöker igen."; setTimeout(connect, 2000); };
+document.getElementById("full").onclick = () => document.fullscreenElement ? document.exitFullscreen() : view.requestFullscreen();
+document.getElementById("full").hidden = !view.requestFullscreen;
+connect();
+</script>
+</body>
+</html>

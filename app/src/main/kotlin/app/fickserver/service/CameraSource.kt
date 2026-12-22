@@ -1,0 +1,90 @@
+package app.fickserver.service
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.SystemClock
+import android.util.Size
+import android.view.OrientationEventListener
+import android.view.Surface
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.lifecycle.awaitInstance
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import app.fickserver.engine.FrameSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+
+/** Läser kameran så länge servern är igång, även när appen ligger i bakgrunden. */
+class CameraSource(private val context: Context) : FrameSource, LifecycleOwner {
+    override val lifecycle = LifecycleRegistry(this)
+    override val frames = MutableSharedFlow<ByteArray>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    private val worker = Executors.newSingleThreadExecutor()
+    private var orientation: OrientationEventListener? = null
+    private var lastFrame = 0L
+
+    suspend fun open(front: Boolean, highQuality: Boolean) = withContext(Dispatchers.Main) {
+        val provider = ProcessCameraProvider.awaitInstance(context)
+        val wanted = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        val camera = when {
+            provider.hasCamera(wanted) -> wanted
+            else -> provider.availableCameraInfos.firstOrNull()?.cameraSelector ?: throw NoCameraException()
+        }
+        val size = if (highQuality) Size(1920, 1080) else Size(1280, 720)
+        val analysis = ImageAnalysis.Builder()
+            .setResolutionSelector(
+                ResolutionSelector.Builder().setResolutionStrategy(
+                    ResolutionStrategy(size, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER),
+                ).build(),
+            )
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .setOutputImageRotationEnabled(true)
+            .build()
+        val quality = if (highQuality) 85 else 75
+        analysis.setAnalyzer(worker) { image -> image.use { publish(it, quality) } }
+        provider.bindToLifecycle(this@CameraSource, camera, analysis)
+        lifecycle.currentState = Lifecycle.State.RESUMED
+
+        orientation = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(degrees: Int) {
+                if (degrees == ORIENTATION_UNKNOWN) return
+                analysis.targetRotation = when (degrees) {
+                    in 45..134 -> Surface.ROTATION_270
+                    in 135..224 -> Surface.ROTATION_180
+                    in 225..314 -> Surface.ROTATION_90
+                    else -> Surface.ROTATION_0
+                }
+            }
+        }.also { it.enable() }
+    }
+
+    private fun publish(image: ImageProxy, quality: Int) {
+        // Att göra JPEG kostar batteri, så det sker bara när någon tittar och högst 15 gånger i sekunden.
+        val now = SystemClock.elapsedRealtime()
+        if (frames.subscriptionCount.value == 0 || now - lastFrame < 60) return
+        lastFrame = now
+        val out = ByteArrayOutputStream(200_000)
+        val bitmap = image.toBitmap()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        bitmap.recycle()
+        frames.tryEmit(out.toByteArray())
+    }
+
+    suspend fun close() = withContext(Dispatchers.Main) {
+        orientation?.disable()
+        if (lifecycle.currentState != Lifecycle.State.INITIALIZED) lifecycle.currentState = Lifecycle.State.DESTROYED
+        worker.shutdown()
+    }
+}
+
+class NoCameraException : Exception("Telefonen har ingen kamera")

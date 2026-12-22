@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content"><title>Chatt</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/_fickserver/style.css">
+<style>
+body { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+#log { flex: 1; overflow-y: auto; width: 100%; max-width: 760px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 4px; }
+#log > :first-child { margin-top: auto; }
+.message { max-width: 82%; align-self: flex-start; }
+.message .bubble { padding: 9px 14px; border-radius: 6px 18px 18px 18px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; }
+.message .who { margin: 12px 4px 3px; font-size: .85rem; color: var(--soft); }
+.message.me { align-self: flex-end; }
+.message.me .who { text-align: right; }
+.message.me .bubble { background: var(--lit); color: var(--on-lit); border-radius: 18px 6px 18px 18px; }
+form { display: flex; gap: 8px; width: 100%; max-width: 760px; margin: 0 auto; padding: 8px 16px 16px; }
+form button { min-height: 48px; border-radius: 24px; }
+#join { flex: 1; display: grid; place-content: center; gap: 12px; padding: 16px; width: 100%; max-width: 420px; margin: 0 auto; grid-template-columns: 100%; }
+#join form { padding: 0; }
+</style>
+</head>
+<body data-server="chatt">
+<header class="bar"><div><h1>Chatt</h1><span id="online" role="status"></span></div></header>
+<section id="join"><h2 style="margin:0">Vad heter du?</h2><form id="nameForm"><input id="name" type="text" maxlength="30" aria-label="Ditt namn" autocomplete="nickname" required autofocus><button>Gå med</button></form></section>
+<div id="log" aria-live="polite" hidden></div>
+<form id="write" hidden><input id="text" type="text" maxlength="2000" placeholder="Skriv något" aria-label="Meddelande" autocomplete="off"><button id="send" disabled>Skicka</button></form>
+<script>
+const $ = id => document.getElementById(id);
+let socket, name = "", last = "";
+try { $("name").value = localStorage.getItem("name") || ""; } catch {}
+
+function connect() {
+  socket = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  socket.onopen = () => {
+    $("log").replaceChildren(); last = "";
+    $("send").disabled = false;
+    socket.send(JSON.stringify({ type: "hello", name }));
+  };
+  socket.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === "online") $("online").textContent = m.online === 1 ? "Bara du är här" : m.online + " är här";
+    if (m.type === "message") add(m);
+  };
+  socket.onclose = () => { $("send").disabled = true; $("online").textContent = "Ansluter igen"; setTimeout(connect, 2000); };
+}
+function add(m) {
+  const log = $("log"), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const box = document.createElement("div");
+  box.className = "message" + (m.name === name ? " me" : "");
+  if (last !== m.name) {
+    const who = document.createElement("div");
+    who.className = "who";
+    who.textContent = m.name + " " + new Date(m.time).toLocaleTimeString("sv", { hour: "2-digit", minute: "2-digit" });
+    box.append(who);
+  }
+  last = m.name;
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  bubble.textContent = m.text;
+  box.append(bubble);
+  log.append(box);
+  if (atEnd || m.name === name) log.scrollTop = log.scrollHeight;
+}
+$("nameForm").onsubmit = e => {
+  e.preventDefault();
+  name = $("name").value.trim();
+  if (!name) return;
+  try { localStorage.setItem("name", name); } catch {}
+  $("join").hidden = true; $("log").hidden = $("write").hidden = false;
+  connect();
+  $("text").focus();
+};
+$("write").onsubmit = e => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text || socket.readyState !== WebSocket.OPEN) return;
+  socket.send(JSON.stringify({ type: "message", name, text }));
+  $("text").value = "";
+};
+</script>
+</body>
+</html>

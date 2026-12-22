@@ -1,0 +1,129 @@
+package app.fickserver.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.fickserver.app
+import app.fickserver.engine.ServerType
+import app.fickserver.service.LocalNetwork
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent { FickserverTheme { Main() } }
+    }
+}
+
+private const val HOME = "hem"
+private const val HELP = "hjalp"
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun Main() {
+    val app = LocalContext.current.app
+    val states by app.servers.states.collectAsStateWithLifecycle()
+    val configs by app.settings.configs.collectAsStateWithLifecycle()
+    val address by LocalNetwork.address.collectAsStateWithLifecycle(null)
+    // HOME, HELP eller id:t för en server.
+    var screen by rememberSaveable { mutableStateOf(HOME) }
+    val toggle = rememberToggle()
+    val insets = WindowInsets.safeDrawing.asPaddingValues()
+    val home = { screen = HOME }
+
+    BackHandler(screen != HOME, home)
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+        SharedTransitionLayout(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            AnimatedContent(screen, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "skärm") { current ->
+                val shared: @Composable (ServerType) -> Modifier = { type ->
+                    Modifier.sharedBounds(rememberSharedContentState(type.id), this@AnimatedContent)
+                }
+                val type = ServerType.byId(current)
+                when {
+                    type != null -> DetailScreen(
+                        type, states.getValue(type), configs.getValue(type), address, insets, shared(type), { toggle(type) }, home,
+                    )
+                    current == HELP -> HelpScreen(insets, home)
+                    else -> HomeScreen(states, configs, address, insets, shared, { screen = it.id }, toggle) { screen = HELP }
+                }
+            }
+            // Så att klockan går att läsa när innehållet rullar förbi.
+            Spacer(
+                Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars)
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.92f)),
+            )
+        }
+    }
+}
+
+/** Startar eller stoppar en server, och frågar först om det som behövs. */
+@Composable
+private fun rememberToggle(): (ServerType) -> Unit {
+    val context = LocalContext.current
+    val app = context.app
+    var waiting by rememberSaveable { mutableStateOf<ServerType?>(null) }
+    fun allowed(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val type = waiting
+        waiting = null
+        when {
+            type == null -> Unit
+            // Utan notistillåtelse fungerar servern ändå, men utan kamera finns inget att visa.
+            type == ServerType.CAMERA && !allowed(Manifest.permission.CAMERA) -> Toast.makeText(
+                context, "Tillåt kameran under Appar i telefonens inställningar för att starta", Toast.LENGTH_LONG,
+            ).show()
+            else -> app.servers.start(type)
+        }
+    }
+    return { type ->
+        if (app.servers.states.value.getValue(type).active) app.servers.stop(type) else {
+            val missing = buildList {
+                if (type == ServerType.CAMERA && !allowed(Manifest.permission.CAMERA)) add(Manifest.permission.CAMERA)
+                if (Build.VERSION.SDK_INT >= 33 && !app.settings.askedForNotifications) {
+                    app.settings.askedForNotifications = true
+                    if (!allowed(Manifest.permission.POST_NOTIFICATIONS)) add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            if (missing.isEmpty()) app.servers.start(type) else {
+                waiting = type
+                ask.launch(missing.toTypedArray())
+            }
+        }
+    }
+}

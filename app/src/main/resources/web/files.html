@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Filer på telefonen</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/_fickserver/style.css">
+<style>
+body.dragging main { outline: 3px dashed var(--soft); outline-offset: -8px; border-radius: 24px; }
+#uploads { display: grid; gap: 8px; margin-bottom: 16px; }
+#uploads .notice { margin: 0; }
+</style>
+</head>
+<body data-server="filer">
+<header class="bar"><div>
+  <h1>Filer på telefonen</h1>
+  <button id="newFolder" class="quiet" hidden>Ny mapp</button>
+  <a id="zip" class="button quiet" hidden>Hämta allt</a>
+  <button id="pick" hidden>Ladda upp</button>
+  <input id="files" type="file" multiple hidden>
+</div></header>
+<main>
+  <nav class="crumbs" id="crumbs" aria-label="Mappar"></nav>
+  <div id="uploads" aria-live="polite"></div>
+  <p id="error" class="notice error" role="alert" hidden></p>
+  <ul class="list" id="list" hidden></ul>
+  <div class="empty" id="empty" hidden><p><b>Här är det tomt</b></p><p class="soft" id="emptyHint"></p></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const send = (method, url, body) => fetch(url, { method, body, headers: { "X-Fickserver": "1" } });
+let path = "", canUpload = false;
+
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const join = (folder, name) => folder ? folder + "/" + name : name;
+const url = p => "/fil/" + p.split("/").map(encodeURIComponent).join("/");
+const size = n => {
+  if (n < 1000) return n + " byte";
+  for (const unit of ["kB", "MB", "GB"]) { n /= 1000; if (n < 1000 || unit === "GB") return n.toLocaleString("sv", { maximumFractionDigits: n < 10 ? 1 : 0 }) + " " + unit; }
+};
+const fail = text => { $("error").textContent = text; $("error").hidden = !text; };
+
+async function load() {
+  path = decodeURIComponent(location.hash.slice(1));
+  let data;
+  try {
+    const answer = await send("GET", "/api/list?path=" + encodeURIComponent(path));
+    if (answer.status === 401) return location.reload();
+    if (!answer.ok) throw new Error(answer.status === 404 ? "Mappen finns inte längre." : "Mappen kunde inte öppnas.");
+    data = await answer.json();
+  } catch (e) {
+    return fail(e instanceof TypeError ? "Telefonen svarar inte. Kontrollera att servern är igång." : e.message);
+  }
+  fail("");
+  canUpload = data.canUpload;
+  $("pick").hidden = $("newFolder").hidden = !canUpload;
+  $("zip").hidden = !data.items.length;
+  $("zip").href = "/zip?path=" + encodeURIComponent(path);
+
+  const parts = path ? path.split("/") : [];
+  $("crumbs").hidden = !parts.length;
+  $("crumbs").replaceChildren(...["Alla filer", ...parts].map((name, i) =>
+    el("button", { textContent: name, onclick: () => { location.hash = encodeURIComponent(parts.slice(0, i).join("/")); } })));
+
+  $("list").replaceChildren(...data.items.map(item => row(item, data.canDelete)));
+  $("list").hidden = !data.items.length;
+  $("empty").hidden = !!data.items.length;
+  $("emptyHint").textContent = canUpload ? "Ladda upp något, eller släpp filer i fönstret." : "Lägg till filer i appen på telefonen.";
+}
+
+function row(item, canDelete) {
+  const full = join(path, item.name);
+  const ext = item.name.includes(".") ? item.name.split(".").pop().slice(0, 4) : "fil";
+  const info = item.dir ? "Mapp" : size(item.size) + (item.modified ? ", " + new Date(item.modified).toLocaleDateString("sv") : "");
+  const open = el("a", { className: "open", href: item.dir ? "#" + encodeURIComponent(full) : url(full) },
+    el("span", { className: "mark" + (item.dir ? " folder" : ""), textContent: item.dir ? "" : ext }),
+    el("span", {}, el("span", { className: "name", textContent: item.name }), el("small", { textContent: info })));
+  if (!item.dir) open.target = "_blank";
+  const li = el("li", {}, open);
+  if (!item.dir) li.append(el("a", { className: "button icon", href: url(full) + "?ladda=1", textContent: "↓", title: "Hämta", ariaLabel: "Hämta " + item.name }));
+  if (canDelete) li.append(el("button", { className: "icon", textContent: "✕", title: "Ta bort", ariaLabel: "Ta bort " + item.name, onclick: async () => {
+    if (!confirm(`Ta bort ${item.name}${item.dir ? " och allt i mappen" : ""}? Det går inte att ångra.`)) return;
+    const answer = await send("POST", "/api/delete?path=" + encodeURIComponent(full));
+    await load();
+    if (!answer.ok) fail(await answer.text());
+  } }));
+  return li;
+}
+
+function upload(file, folder) {
+  const bar = el("progress", { max: 1, value: 0 });
+  const label = el("div", { textContent: file.name });
+  const box = el("div", { className: "notice" }, label, bar);
+  $("uploads").append(box);
+  return new Promise(done => {
+    const request = new XMLHttpRequest();
+    request.open("PUT", `/api/upload?path=${encodeURIComponent(folder)}&name=${encodeURIComponent(file.name)}`);
+    request.setRequestHeader("X-Fickserver", "1");
+    request.upload.onprogress = e => { bar.value = e.loaded / e.total; };
+    request.onload = () => {
+      if (request.status < 300) box.remove();
+      else { bar.remove(); label.className = "error"; label.textContent = `${file.name}: ${request.responseText}`; }
+      done();
+    };
+    request.onerror = () => { bar.remove(); label.className = "error"; label.textContent = `${file.name}: anslutningen bröts`; done(); };
+    request.send(file);
+  });
+}
+async function uploadAll(files) {
+  const folder = path;
+  for (const file of files) await upload(file, folder);
+  load();
+}
+
+$("pick").onclick = () => $("files").click();
+$("files").onchange = e => { uploadAll([...e.target.files]); e.target.value = ""; };
+$("newFolder").onclick = async () => {
+  const name = prompt("Vad ska mappen heta?");
+  if (!name) return;
+  const answer = await send("POST", `/api/mkdir?path=${encodeURIComponent(path)}&name=${encodeURIComponent(name)}`);
+  await load();
+  if (!answer.ok) fail(await answer.text());
+};
+addEventListener("dragover", e => { e.preventDefault(); document.body.classList.toggle("dragging", canUpload); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("dragging"); });
+addEventListener("drop", e => {
+  e.preventDefault();
+  document.body.classList.remove("dragging");
+  if (canUpload) uploadAll([...e.dataTransfer.files]);
+});
+addEventListener("hashchange", load);
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>JSON-databas</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/_fickserver/style.css">
+<style>
+table { width: 100%; border-collapse: collapse; background: var(--surface); border-radius: 18px; overflow: hidden; }
+td { padding: 12px 16px; border-top: 1px solid var(--line); vertical-align: top; } tr:first-child td { border-top: 0; }
+code, pre, textarea { font-family: ui-monospace, monospace; font-size: .88rem; overflow-wrap: anywhere; }
+pre { margin: 0; padding: 16px; background: var(--surface); border-radius: 18px; white-space: pre-wrap; }
+textarea { width: 100%; min-height: 96px; padding: 12px 16px; border: 1.5px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); }
+form { display: grid; gap: 12px; } form div { display: flex; flex-wrap: wrap; gap: 8px; }
+</style>
+</head>
+<body data-server="api">
+<header class="bar"><div><h1>JSON-databas</h1></div></header>
+<main>
+  <p>Här kan dina egna program spara och hämta data. Välj själv vad samlingen ska heta, den skapas första gången du sparar något.</p>
+  <h2>Prova</h2>
+  <form id="form">
+    <input id="name" type="text" value="anteckningar" aria-label="Samling" pattern="[^/?#]+" required>
+    <textarea id="body" aria-label="JSON" spellcheck="false">{ "text": "Köp mjölk", "klar": false }</textarea>
+    <div><button>Spara</button><button type="button" class="quiet" id="read">Visa allt</button></div>
+  </form>
+  <h2>Svar</h2>
+  <pre id="answer" aria-live="polite">Tryck på Spara eller Visa allt.</pre>
+  <h2>Adresser</h2>
+  <table>
+    <tr><td><code>GET /data</code></td><td>Alla samlingar och hur många objekt de har</td></tr>
+    <tr><td><code>GET /data/samling</code></td><td>Alla objekt i samlingen</td></tr>
+    <tr><td><code>POST /data/samling</code></td><td>Sparar ett nytt objekt och ger det ett id</td></tr>
+    <tr><td><code>GET /data/samling/id</code></td><td>Ett objekt</td></tr>
+    <tr><td><code>PUT /data/samling/id</code></td><td>Skapar eller ersätter ett objekt</td></tr>
+    <tr><td><code>DELETE /data/samling/id</code></td><td>Tar bort ett objekt</td></tr>
+  </table>
+  <h2>Från ett annat program</h2>
+  <p>Om servern har en kod skickar du den i en rubrik.</p>
+  <pre id="curl"></pre>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const address = () => "/data/" + encodeURIComponent($("name").value.trim());
+const call = async (method, body) => {
+  try {
+    const answer = await fetch(address(), { method, body });
+    const text = await answer.text();
+    $("answer").textContent = answer.status + "\n" + JSON.stringify(JSON.parse(text), null, 2);
+  } catch { $("answer").textContent = "Telefonen svarar inte."; }
+};
+$("form").onsubmit = e => { e.preventDefault(); call("POST", $("body").value); };
+$("read").onclick = () => call("GET");
+$("curl").textContent = `curl -X POST ${location.origin}/data/anteckningar \\\n  -H "Authorization: Bearer DIN_KOD" \\\n  -d '{"text": "Köp mjölk"}'`;
+</script>
+</body>
+</html>

@@ -1,0 +1,361 @@
+package app.fickserver.ui
+
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.fickserver.R
+import app.fickserver.app
+import app.fickserver.data.Settings
+import app.fickserver.engine.Activity
+import app.fickserver.engine.ServerConfig
+import app.fickserver.engine.ServerType
+import app.fickserver.service.ServerState
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
+
+private enum class Dialog { CODE, PORT, PAGE }
+
+@Composable
+fun DetailScreen(
+    type: ServerType,
+    state: ServerState,
+    config: ServerConfig,
+    address: String?,
+    insets: PaddingValues,
+    heroModifier: Modifier,
+    onToggle: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val servers = context.app.servers
+    val activity by servers.log(type).activity.collectAsStateWithLifecycle()
+    var dialog by rememberSaveable { mutableStateOf<Dialog?>(null) }
+    val configure = { change: (ServerConfig) -> ServerConfig -> servers.configure(type, change) }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(insets).padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 640.dp), Arrangement.spacedBy(24.dp)) {
+            RoundButton(R.drawable.ic_back, "Tillbaka", onBack)
+            Hero(type, state, config, address, heroModifier, onToggle)
+            if (type == ServerType.WEBSITE || type.usesFolder) Content(type, config, configure) { dialog = Dialog.PAGE }
+            Section("Så ansluter du") { Steps(type.info.steps) }
+            Options(type, config, configure) { dialog = it }
+            AnimatedVisibility(activity.lines.isNotEmpty()) { Events(activity) }
+        }
+    }
+
+    when (dialog) {
+        Dialog.CODE -> EditDialog(
+            "Välj en kod", listOf(Field("Kod", config.password.orEmpty())), "Minst 4 tecken. Undvik koder som går lätt att gissa.",
+            valid = { it[0].trim().length >= 4 }, onDismiss = { dialog = null },
+        ) { values -> configure { it.copy(password = values[0].trim()) } }
+
+        Dialog.PORT -> EditDialog(
+            "Välj port", listOf(Field("Port", config.port.toString(), number = true)), "Ett tal mellan 1024 och 65535.",
+            valid = { it[0].toIntOrNull() in 1024..65535 }, onDismiss = { dialog = null },
+        ) { values -> configure { it.copy(port = values[0].toInt()) } }
+
+        Dialog.PAGE -> EditDialog(
+            "Skriv din sida", listOf(Field("Rubrik", config.title), Field("Text", config.text, lines = 5)),
+            "Visas så länge mappen saknar en egen index.html.", onDismiss = { dialog = null },
+        ) { values -> configure { it.copy(title = values[0].trim(), text = values[1].trim()) } }
+
+        null -> Unit
+    }
+}
+
+@Composable
+private fun Hero(
+    type: ServerType,
+    state: ServerState,
+    config: ServerConfig,
+    address: String?,
+    modifier: Modifier,
+    onToggle: () -> Unit,
+) {
+    val info = type.info
+    val running = state is ServerState.Running
+    val color by animateColorAsState(if (running) info.lit else MaterialTheme.colorScheme.surfaceContainer, label = "färg")
+    val content by animateColorAsState(if (running) Ink else MaterialTheme.colorScheme.onSurface, label = "text")
+    Surface(modifier.fillMaxWidth(), RoundedCornerShape(28.dp), color, content) {
+        Column(Modifier.padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AppIcon(info.icon, Modifier.size(32.dp), if (running) Ink else if (isSystemInDarkTheme()) info.lit else info.deep)
+                Text(info.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+            }
+            if (running) Connection(type, config, address) else {
+                Text(info.about, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyLarge)
+            }
+            if (state is ServerState.Failed) {
+                Text(state.message, Modifier.padding(top = 12.dp), MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
+            }
+            Button(
+                onToggle, Modifier.fillMaxWidth().padding(top = 20.dp).heightIn(min = 60.dp), shape = RoundedCornerShape(30.dp),
+                colors = if (running) ButtonDefaults.buttonColors(Ink, Color.White) else ButtonDefaults.buttonColors(),
+            ) {
+                if (state is ServerState.Starting) {
+                    CircularProgressIndicator(Modifier.size(22.dp), MaterialTheme.colorScheme.onPrimary, 2.5.dp)
+                } else {
+                    AppIcon(R.drawable.ic_power, tint = if (running) Color.White else MaterialTheme.colorScheme.onPrimary)
+                    Text(if (running) "Stoppa" else "Starta", Modifier.padding(start = 10.dp), style = MaterialTheme.typography.titleMedium)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Connection(type: ServerType, config: ServerConfig, address: String?) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val shown = shownAddress(type, config, address)
+    val url = "${type.scheme}://${address ?: "127.0.0.1"}:${config.port}"
+    // QR-koden innehåller koden, så den som skannar slipper skriva in den.
+    val login = config.password?.let { "/?kod=${Uri.encode(it)}" }.orEmpty()
+
+    SelectionContainer(Modifier.padding(top = 14.dp)) {
+        Column {
+            Text(shown, style = MaterialTheme.typography.headlineLarge)
+            if (type == ServerType.FTP) Text("Användarnamn mobil", style = MaterialTheme.typography.titleMedium)
+            Text(config.password?.let { "Kod ${spaced(it)}" } ?: "Öppen för alla på nätverket", style = MaterialTheme.typography.titleMedium)
+        }
+    }
+    if (address == null) {
+        return Text("Anslut telefonen till wifi för att få en adress.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
+    }
+    FlowRow(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
+        HeroAction(R.drawable.ic_copy, "Kopiera") {
+            scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Adress", url))) }
+        }
+        HeroAction(R.drawable.ic_share, "Dela") {
+            val code = config.password?.let { "\nKod: $it" }.orEmpty()
+            val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url + code)
+            context.startActivity(Intent.createChooser(share, null))
+        }
+        if (type != ServerType.FTP) HeroAction(R.drawable.ic_open, "Öppna") {
+            val open = Intent(Intent.ACTION_VIEW, "http://127.0.0.1:${config.port}$login".toUri())
+            runCatching { context.startActivity(open) }
+                .onFailure { Toast.makeText(context, "Ingen webbläsare hittades", Toast.LENGTH_SHORT).show() }
+        }
+    }
+    if (type != ServerType.FTP) {
+        QrCode(url + login, Modifier.padding(top = 20.dp).widthIn(max = 260.dp).fillMaxWidth())
+        Text(
+            if (config.password == null) "Skanna med kameran på den andra telefonen." else "Skanna med kameran på den andra telefonen. Koden följer med.",
+            Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
+@Composable
+private fun HeroAction(icon: Int, label: String, onClick: () -> Unit) = Surface(
+    onClick, shape = RoundedCornerShape(24.dp), color = Color.White.copy(alpha = 0.45f), contentColor = Ink,
+) {
+    Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        AppIcon(icon, Modifier.size(20.dp), Ink)
+        Text(label, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+private fun Content(type: ServerType, config: ServerConfig, configure: ((ServerConfig) -> ServerConfig) -> Unit, onEditPage: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val access = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        context.contentResolver.takePersistableUriPermission(uri, access)
+        configure { it.copy(folder = uri.toString()) }
+    }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
+        if (files.isNotEmpty()) scope.launch {
+            val added = context.app.servers.addFiles(type, files)
+            val text = when {
+                added < files.size -> "$added av ${files.size} filer kunde läggas till"
+                added == 1 -> "Filen är tillagd"
+                else -> "$added filer är tillagda"
+            }
+            Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+        }
+    }
+    Section("Innehåll") {
+        if (type == ServerType.WEBSITE) {
+            ActionRow("Skriv din sida", config.title.ifBlank { "Rubrik och text, ingen kod behövs" }, onEditPage)
+            RowDivider()
+        }
+        ActionRow("Lägg till filer", "Kopierar filer till mappen som delas") {
+            pickFiles.launch(arrayOf(if (type == ServerType.WEBSITE) "text/*" else "*/*", "image/*", "*/*"))
+        }
+        RowDivider()
+        ActionRow("Mapp som delas", folderName(config.folder)) {
+            // Föreslå kamerans mapp för bilder, annars senaste platsen.
+            val dcim = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:DCIM")
+            pickFolder.launch(config.folder?.toUri() ?: dcim.takeIf { type == ServerType.MEDIA })
+        }
+        if (config.folder != null) {
+            RowDivider()
+            ActionRow("Använd appens egen mapp igen", "Mappen du valt lämnas orörd") { configure { it.copy(folder = null) } }
+        }
+    }
+}
+
+private fun folderName(folder: String?): String {
+    if (folder == null) return "Appens egen mapp"
+    val id = runCatching { DocumentsContract.getTreeDocumentId(folder.toUri()) }.getOrDefault("")
+    return id.substringAfter(':').ifEmpty { "Hela lagringen" }
+}
+
+@Composable
+private fun Steps(steps: List<String>) = Column(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) {
+    steps.forEachIndexed { i, step ->
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text("${i + 1}", Modifier.width(16.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(step, style = MaterialTheme.typography.bodyLarge)
+        }
+    }
+}
+
+@Composable
+private fun Options(
+    type: ServerType,
+    config: ServerConfig,
+    configure: ((ServerConfig) -> ServerConfig) -> Unit,
+    show: (Dialog) -> Unit,
+) = Section("Inställningar") {
+    SwitchRow(
+        "Kräv kod", if (config.password == null) "Alla på nätverket släpps in" else "Bara den som har koden släpps in", config.password != null,
+    ) { on -> configure { it.copy(password = if (on) Settings.newCode() else null) } }
+    if (config.password != null) {
+        RowDivider()
+        ActionRow("Kod", spaced(config.password)) { show(Dialog.CODE) }
+    }
+    if (type.canReceiveFiles) {
+        RowDivider()
+        SwitchRow("Tillåt uppladdning", "Andra kan skicka filer till telefonen", config.allowUpload) { on -> configure { it.copy(allowUpload = on) } }
+        RowDivider()
+        SwitchRow(
+            "Tillåt borttagning",
+            if (type == ServerType.FTP) "Andra kan ta bort, byta namn på och ersätta filer" else "Andra kan ta bort filer för gott",
+            config.allowDelete,
+        ) { on -> configure { it.copy(allowDelete = on) } }
+    }
+    if (type == ServerType.CAMERA) {
+        RowDivider()
+        SwitchRow("Använd frontkameran", "Kameran på skärmens sida", config.frontCamera) { on -> configure { it.copy(frontCamera = on) } }
+        RowDivider()
+        SwitchRow("Högre bildkvalitet", "Kräver bra wifi och drar mer batteri", config.highQuality) { on -> configure { it.copy(highQuality = on) } }
+    } else {
+        RowDivider()
+        SwitchRow("Starta med telefonen", "Servern startar själv efter en omstart", config.autoStart) { on ->
+            configure { it.copy(autoStart = on) }
+        }
+    }
+    RowDivider()
+    ActionRow("Port", "${config.port}. Ändra bara om numret redan används.") { show(Dialog.PORT) }
+}
+
+@Composable
+private fun Events(activity: Activity) = Section("Senaste händelser") {
+    val time = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
+    Column(Modifier.padding(20.dp), Arrangement.spacedBy(10.dp)) {
+        activity.lines.take(12).forEach { line ->
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(time.format(Date(line.time)), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${if (line.client == "127.0.0.1") "Den här telefonen" else line.client} ${line.text}", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+private class Field(val label: String, val value: String, val number: Boolean = false, val lines: Int = 1)
+
+@Composable
+private fun EditDialog(
+    title: String,
+    fields: List<Field>,
+    help: String,
+    valid: (List<String>) -> Boolean = { true },
+    onDismiss: () -> Unit,
+    onSave: (List<String>) -> Unit,
+) {
+    var values by rememberSaveable { mutableStateOf(fields.map { it.value }) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, style = MaterialTheme.typography.headlineSmall) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                fields.forEachIndexed { i, field ->
+                    OutlinedTextField(
+                        values[i], { new -> values = values.toMutableList().also { it[i] = new } }, Modifier.fillMaxWidth(),
+                        label = { Text(field.label) }, singleLine = field.lines == 1, minLines = field.lines, maxLines = 8,
+                        keyboardOptions = KeyboardOptions(keyboardType = if (field.number) KeyboardType.Number else KeyboardType.Text),
+                        shape = RoundedCornerShape(16.dp),
+                    )
+                }
+                Text(help, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button({ onSave(values); onDismiss() }, enabled = valid(values)) { Text("Spara") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Avbryt") } },
+    )
+}

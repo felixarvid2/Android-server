@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Bilder och film</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/_fickserver/style.css">
+<style>
+main, header.bar > div { max-width: 1400px; }
+.folders { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.folders button { background: var(--surface); color: var(--ink); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(150px, 30vw), 1fr)); gap: 6px; }
+.grid button { position: relative; aspect-ratio: 1; min-height: 0; padding: 0; border-radius: 10px; overflow: hidden; background: color-mix(in srgb, var(--lit) 28%, var(--surface)); color: var(--ink); }
+.grid img { width: 100%; height: 100%; object-fit: cover; }
+.grid span { position: absolute; inset: auto 6px 6px; padding: 2px 8px; border-radius: 8px; background: #12201cd9; color: #fff; font-size: .75rem; overflow: hidden; text-overflow: ellipsis; }
+.sound { margin-bottom: 20px; }
+#viewer { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #0b100e; color: #fff; }
+#viewer::backdrop { background: #0b100e; }
+#stage { position: absolute; inset: 64px 0 72px; display: grid; place-items: center; }
+#stage > * { max-width: 100%; max-height: 100%; object-fit: contain; }
+#stage audio { width: min(560px, 92vw); }
+#viewer .top, #viewer .bottom { position: absolute; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+#viewer .top { top: 0; } #viewer .bottom { bottom: 0; justify-content: center; }
+#caption { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#viewer button, #viewer .button { background: #ffffff24; color: #fff; }
+#viewer :focus-visible { outline-color: #fff; }
+</style>
+</head>
+<body data-server="media">
+<header class="bar"><div><h1>Bilder och film</h1></div></header>
+<main>
+  <nav class="crumbs" id="crumbs" aria-label="Mappar"></nav>
+  <p id="error" class="notice error" role="alert" hidden></p>
+  <div class="folders" id="folders"></div>
+  <ul class="list sound" id="sound"></ul>
+  <div class="grid" id="grid"></div>
+  <div class="empty" id="empty" hidden><p><b>Inga bilder här</b></p><p class="soft">Välj en annan mapp i appen, till exempel DCIM där kamerans bilder ligger.</p></div>
+</main>
+<dialog id="viewer" aria-label="Visning">
+  <div class="top"><span id="caption"></span><a id="save" class="button">Hämta</a><button id="close">Stäng</button></div>
+  <div id="stage"></div>
+  <div class="bottom"><button id="previous">Föregående</button><button id="next">Nästa</button></div>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
+const url = (base, p) => base + p.split("/").map(encodeURIComponent).join("/");
+let path = "", items = [], current = 0;
+const full = item => path ? path + "/" + item.name : item.name;
+
+async function load() {
+  path = decodeURIComponent(location.hash.slice(1));
+  let data;
+  try {
+    const answer = await fetch("/api/list?path=" + encodeURIComponent(path), { headers: { "X-Fickserver": "1" } });
+    if (answer.status === 401) return location.reload();
+    if (!answer.ok) throw new Error("Mappen kunde inte öppnas.");
+    data = await answer.json();
+  } catch (e) {
+    $("error").textContent = e instanceof TypeError ? "Telefonen svarar inte. Kontrollera att servern är igång." : e.message;
+    $("error").hidden = false;
+    return;
+  }
+  $("error").hidden = true;
+  const parts = path ? path.split("/") : [];
+  $("crumbs").hidden = !parts.length;
+  $("crumbs").replaceChildren(...["Alla mappar", ...parts].map((name, i) =>
+    el("button", { textContent: name, onclick: () => { location.hash = encodeURIComponent(parts.slice(0, i).join("/")); } })));
+  const pictures = data.items.filter(i => i.kind === "image" || i.kind === "video").sort((a, b) => b.modified - a.modified);
+  const sounds = data.items.filter(i => i.kind === "audio");
+  items = [...pictures, ...sounds];
+  $("folders").replaceChildren(...data.items.filter(i => i.dir).map(i =>
+    el("button", { textContent: i.name, onclick: () => { location.hash = encodeURIComponent(full(i)); } })));
+  $("sound").replaceChildren(...sounds.map(i => el("li", {}, el("button", { className: "open", onclick: () => show(items.indexOf(i)) },
+    el("span", { className: "mark", textContent: i.name.split(".").pop().slice(0, 4) }), el("span", { className: "name", textContent: i.name })))));
+  $("sound").hidden = !sounds.length;
+  $("grid").replaceChildren(...pictures.map((item, i) => {
+    const button = el("button", { onclick: () => show(i), title: item.name, ariaLabel: item.name });
+    const image = el("img", { loading: "lazy", alt: "", src: url("/tumme/", full(item)) });
+    image.onerror = () => { image.remove(); button.append(el("span", { textContent: item.name })); };
+    button.append(image);
+    if (item.kind === "video") button.append(el("span", { textContent: "Film" }));
+    return button;
+  }));
+  $("empty").hidden = data.items.length > 0;
+}
+
+function show(index) {
+  current = (index + items.length) % items.length;
+  const item = items[current], src = url("/fil/", full(item));
+  const node = item.kind === "image" ? el("img", { src, alt: item.name }) : el(item.kind, { src, controls: true, autoplay: true, playsInline: true });
+  node.onerror = () => $("stage").replaceChildren(el("p", { textContent: "Webbläsaren kan inte visa den här filen. Hämta den i stället." }));
+  if (item.kind === "audio") node.onended = () => { if (current + 1 < items.length) show(current + 1); };
+  $("stage").replaceChildren(node);
+  $("caption").textContent = item.name;
+  $("save").href = src + "?ladda=1";
+  if (!$("viewer").open) $("viewer").showModal();
+}
+$("previous").onclick = () => show(current - 1);
+$("next").onclick = () => show(current + 1);
+$("close").onclick = () => $("viewer").close();
+$("viewer").onclose = () => $("stage").replaceChildren();
+let startX = 0;
+$("stage").addEventListener("touchstart", e => { startX = e.touches[0].clientX; }, { passive: true });
+$("stage").addEventListener("touchend", e => {
+  const moved = e.changedTouches[0].clientX - startX;
+  if (items[current].kind === "image" && Math.abs(moved) > 60) show(current + (moved < 0 ? 1 : -1));
+});
+addEventListener("keydown", e => {
+  if (!$("viewer").open || e.target.closest("video, audio")) return;
+  if (e.key === "ArrowLeft") show(current - 1);
+  if (e.key === "ArrowRight") show(current + 1);
+});
+addEventListener("hashchange", load);
+load();
+</script>
+</body>
+</html>
