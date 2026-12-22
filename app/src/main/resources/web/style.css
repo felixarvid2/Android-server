@@ -13,6 +13,7 @@
 [data-server=api] { --lit: #cfe36a; } [data-server=anslag] { --lit: #ffd968; } [data-server=rost] { --lit: #ff9fcb; }
 [data-server=ljud] { --lit: #eda9ff; } [data-server=skarm] { --lit: #7ccbff; } [data-server=status] { --lit: #a9e07a; }
 [data-server=webdav] { --lit: #ffae70; } [data-server=webhook] { --lit: #b5c2ff; } [data-server=mqtt] { --lit: #6fe0cf; }
+[data-server=docker] { --lit: #d3e84f; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.5 "Familjen Grotesk", system-ui, sans-serif; }

@@ -118,7 +118,7 @@ internal fun startHttp(
     }
 }
 
-private val publicAssets = setOf("style.css", "font-400.woff2", "font-700.woff2")
+internal val publicAssets = setOf("style.css", "font-400.woff2", "font-700.woff2")
 
 /** Den som faktiskt anslöt. Går inte att förfalska, så spärrar ska bygga på den här. */
 internal val ApplicationCall.peer: String get() = request.origin.remoteAddress
@@ -257,6 +257,29 @@ internal class LoginGuard(private val now: () -> Long = System::currentTimeMilli
 
 internal fun sameSecret(a: String, b: String) = MessageDigest.isEqual(a.toByteArray(), b.toByteArray())
 
+/** Värdet i kakan som visar att någon har skrivit rätt kod. Byts koden slutar gamla kakor att gälla. */
+internal fun loginToken(secret: String, server: String, code: String): String {
+    val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(secret.toByteArray(), "HmacSHA256")) }
+    return mac.doFinal("$server:$code".toByteArray()).joinToString("") { "%02x".format(it) }
+}
+
+/** Koden ur en Authorization-rubrik, om den har en form vi känner till. */
+internal fun codeInHeader(header: String?): String? {
+    val value = header?.substringAfter(' ', "")?.trim() ?: return null
+    return when (header.substringBefore(' ').lowercase()) {
+        "bearer" -> value
+        "basic" -> runCatching { Base64.getDecoder().decode(value).decodeToString().substringAfter(':') }.getOrNull()
+        else -> null
+    }
+}
+
+/** Bara adresser på den här servern, annars kan en länk skicka vidare till en främmande sida. */
+internal fun safeNext(next: String?) = next?.takeIf { it.startsWith("/") && !it.startsWith("//") && '\\' !in it && it.none(Char::isISOControl) } ?: "/"
+
+internal const val COOKIE_DAYS = 30
+internal const val WRONG_CODE = "Koden stämmer inte. Prova igen."
+internal const val TOO_MANY_TRIES = "För många försök. Vänta en minut och prova igen."
+
 /** Inloggning med kod: kaka för webbläsare, Basic, Bearer eller ?kod= för program. */
 internal class Auth(private val env: ServerEnv) {
     private val password = env.config.password?.takeIf { it.isNotEmpty() }
@@ -264,10 +287,7 @@ internal class Auth(private val env: ServerEnv) {
 
     // Kakor delas mellan portar på samma adress, så varje server behöver ett eget namn.
     private val cookieName = "fickserver_${env.type.id}"
-    private val token = password?.let {
-        val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(env.secret.toByteArray(), "HmacSHA256")) }
-        mac.doFinal("${env.type.id}:$it".toByteArray()).joinToString("") { b -> "%02x".format(b) }
-    }
+    private val token = password?.let { loginToken(env.secret, env.type.id, it) }
 
     /** Returnerar true om anropet får fortsätta, annars har ett svar redan skickats. */
     suspend fun check(call: ApplicationCall): Boolean {
@@ -299,8 +319,7 @@ internal class Auth(private val env: ServerEnv) {
 
     suspend fun login(call: ApplicationCall) {
         val form = call.receiveParameters()
-        // Bara adresser på den här servern, annars kan en länk skicka vidare till en främmande sida.
-        val next = form["next"].orEmpty().takeIf { it.startsWith("/") && !it.startsWith("//") && '\\' !in it } ?: "/"
+        val next = safeNext(form["next"])
         val client = call.peer
         when {
             password == null -> call.respondRedirect(next)
@@ -323,11 +342,10 @@ internal class Auth(private val env: ServerEnv) {
         env.log.add(call.client, "skrev fel kod")
     }
 
-    private fun wrongCode(client: String) =
-        if (guard.blocked(client)) "För många försök. Vänta en minut och prova igen." else "Koden stämmer inte. Prova igen."
+    private fun wrongCode(client: String) = if (guard.blocked(client)) TOO_MANY_TRIES else WRONG_CODE
 
     private fun giveCookie(call: ApplicationCall) = call.response.cookies.append(
-        Cookie(cookieName, token!!, path = "/", httpOnly = true, maxAge = 30 * 24 * 3600, extensions = mapOf("SameSite" to "Lax")),
+        Cookie(cookieName, token!!, path = "/", httpOnly = true, maxAge = COOKIE_DAYS * 24 * 3600, extensions = mapOf("SameSite" to "Lax")),
     )
 
     private suspend fun loginPage(call: ApplicationCall, message: String, next: String) = call.respondPage(
@@ -336,12 +354,6 @@ internal class Auth(private val env: ServerEnv) {
 
     private fun credentials(call: ApplicationCall): String? {
         call.request.queryParameters["kod"]?.let { return it }
-        val header = call.request.header(HttpHeaders.Authorization) ?: return null
-        val value = header.substringAfter(' ', "").trim()
-        return when (header.substringBefore(' ').lowercase()) {
-            "bearer" -> value
-            "basic" -> runCatching { Base64.getDecoder().decode(value).decodeToString().substringAfter(':') }.getOrNull()
-            else -> null
-        }
+        return codeInHeader(call.request.header(HttpHeaders.Authorization))
     }
 }

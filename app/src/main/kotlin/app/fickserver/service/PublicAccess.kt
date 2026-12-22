@@ -15,8 +15,10 @@ import app.fickserver.net.SshTunnel
 import app.fickserver.net.UnknownServerException
 import app.fickserver.net.WrongLoginException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,64 +42,70 @@ sealed interface PublicState {
 }
 
 /** Håller servrarnas adresser på internet vid liv, och stänger dem när de inte ska finnas längre. */
-class PublicAccess(private val settings: Settings, private val scope: CoroutineScope) {
-    private data class Wish(val method: PublicMethod, val port: Int)
+class PublicAccess(private val settings: Settings) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** En önskan om att nås från internet. Behöver bara scheme för att kunna visa adressen. */
+    data class Wish(val method: PublicMethod, val port: Int, val scheme: String)
+
     private class Link(val wish: Wish, val job: Job, val tunnel: Holder)
     private class Holder(@Volatile var current: Closeable? = null)
 
-    private val links = HashMap<ServerType, Link>()
-    private val state = MutableStateFlow(ServerType.entries.associateWith<ServerType, PublicState> { PublicState.Off })
+    private val links = HashMap<String, Link>()
+    private val state = MutableStateFlow(emptyMap<String, PublicState>())
     val states = state.asStateFlow()
 
-    /** Anropas när en server startat, ändrats eller stoppats. [config] är null om den inte är igång. */
+    fun update(type: ServerType, config: ServerConfig?, retry: Boolean = false) =
+        update(type.id, config?.publicBy?.let { Wish(it, config.port, type.scheme) }, retry)
+
+    /** Anropas när något startat, ändrats eller stoppats. [wish] är null om det inte är igång eller inte ska nås utifrån. */
     @Synchronized
-    fun update(type: ServerType, config: ServerConfig?, retry: Boolean = false) {
-        val wish = config?.publicBy?.let { Wish(it, config.port) }
-        val old = links[type]
+    fun update(key: String, wish: Wish?, retry: Boolean = false) {
+        val old = links[key]
         if (old?.wish == wish && !retry) return
         if (old != null) {
             old.job.cancel()
             old.tunnel.current?.close()
-            links.remove(type)
+            links.remove(key)
         }
-        if (wish == null) return set(type, PublicState.Off)
-        set(type, PublicState.Connecting())
+        if (wish == null) return state.update { it - key }
+        set(key, PublicState.Connecting())
         val holder = Holder()
         val job = scope.launch {
             old?.job?.join()
-            if (wish.method == PublicMethod.ROUTER) keepRouterOpen(type, wish.port) else keepTunnelOpen(type, wish, holder)
+            if (wish.method == PublicMethod.ROUTER) keepRouterOpen(key, wish) else keepTunnelOpen(key, wish, holder)
         }
-        links[type] = Link(wish, job, holder)
+        links[key] = Link(wish, job, holder)
     }
 
-    private fun set(type: ServerType, new: PublicState) = state.update { it + (type to new) }
+    private fun set(key: String, new: PublicState) = state.update { it + (key to new) }
 
-    private suspend fun keepTunnelOpen(type: ServerType, wish: Wish, holder: Holder) {
+    private suspend fun keepTunnelOpen(key: String, wish: Wish, holder: Holder) {
         var pause = 2_000L
         while (true) {
             val job = coroutineContext
             try {
-                val tunnel = SshTunnel(target(wish, type), wish.port, settings.sshKey)
+                val tunnel = SshTunnel(target(wish), wish.port, settings.sshKey)
                 holder.current = tunnel
                 job.ensureActive()
                 tunnel.run { url ->
-                    if (job.isActive) set(type, PublicState.Open(url))
+                    if (job.isActive) set(key, PublicState.Open(url))
                     pause = 2_000L
                 }
             } catch (e: IOException) {
                 job.ensureActive()
                 Log.w("Fickserver", "Tunneln bröts", e)
-                explain(e)?.let { return set(type, it) }
+                explain(e)?.let { return set(key, it) }
             }
             job.ensureActive()
             // Tjänsten kopplade ner eller nätet försvann. Försök igen med allt längre mellanrum.
-            set(type, PublicState.Connecting(retrying = true))
+            set(key, PublicState.Connecting(retrying = true))
             delay(pause)
             pause = minOf(pause * 2, 60_000L)
         }
     }
 
-    private fun target(wish: Wish, type: ServerType) = when (wish.method) {
+    private fun target(wish: Wish) = when (wish.method) {
         // Nycklarna är publicerade på https://localhost.run/docs/security och https://serveo.net/docs/.
         PublicMethod.LOCALHOST_RUN -> SshTarget(
             "localhost.run", 22, "nokey", "", 80,
@@ -109,7 +117,7 @@ class PublicAccess(private val settings: Settings, private val scope: CoroutineS
         else -> settings.ownServer.value.let {
             SshTarget(
                 it.host, it.port, it.user, it.password.ifEmpty { null }, wish.port, setOfNotNull(it.fingerprint),
-                url = "${type.scheme}://${it.host}:${wish.port}",
+                url = "${wish.scheme}://${it.host}:${wish.port}",
             )
         }
     }
@@ -124,7 +132,7 @@ class PublicAccess(private val settings: Settings, private val scope: CoroutineS
         else -> null
     }
 
-    private suspend fun keepRouterOpen(type: ServerType, port: Int) {
+    private suspend fun keepRouterOpen(key: String, wish: Wish) {
         var router: Router? = null
         try {
             while (true) {
@@ -132,16 +140,16 @@ class PublicAccess(private val settings: Settings, private val scope: CoroutineS
                     val local = LocalNetwork.findAddress() ?: throw NoRouterException()
                     val found = Router.find(InetAddress.getByName(local))
                     val address = found.publicAddress()
-                    found.open(port)
+                    found.open(wish.port)
                     router = found
                     coroutineContext.ensureActive()
-                    set(type, PublicState.Open("${type.scheme}://$address:$port"))
+                    set(key, PublicState.Open("${wish.scheme}://$address:${wish.port}"))
                 } catch (e: IOException) {
                     coroutineContext.ensureActive()
                     Log.w("Fickserver", "Routern", e)
                     // Var länken redan igång kan det vara ett tillfälligt avbrott.
-                    if (router == null) return set(type, PublicState.Failed(explainRouter(e)))
-                    set(type, PublicState.Connecting(retrying = true))
+                    if (router == null) return set(key, PublicState.Failed(explainRouter(e)))
+                    set(key, PublicState.Connecting(retrying = true))
                     delay(60_000)
                     continue
                 }
@@ -149,7 +157,7 @@ class PublicAccess(private val settings: Settings, private val scope: CoroutineS
                 delay(Router.LEASE * 1_000L / 3)
             }
         } finally {
-            withContext(NonCancellable) { router?.let { runCatching { it.close(port) } } }
+            withContext(NonCancellable) { router?.let { runCatching { it.close(wish.port) } } }
         }
     }
 

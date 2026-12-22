@@ -5,6 +5,7 @@ import androidx.core.content.edit
 import app.fickserver.engine.ServerConfig
 import app.fickserver.engine.ServerType
 import app.fickserver.net.SshKey
+import app.fickserver.programs.Program
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.updateAndGet
@@ -38,6 +39,23 @@ class Settings(context: Context) {
     var active: Set<ServerType>
         get() = prefs.getStringSet("igang", null).orEmpty().mapNotNull { ServerType.byId(it) }.toSet()
         set(value) = prefs.edit { putStringSet("igang", value.map { it.id }.toSet()) }
+
+    /** Program ur Docker-avbilder, i den ordning de lades till. */
+    private val programState = MutableStateFlow(
+        prefs.getString("program", null)?.let { runCatching { json.decodeFromString<List<Program>>(it) }.getOrNull() }.orEmpty(),
+    )
+    val programs = programState.asStateFlow()
+
+    fun program(id: String) = programs.value.firstOrNull { it.id == id }
+
+    fun updatePrograms(change: (List<Program>) -> List<Program>) {
+        val updated = programState.updateAndGet(change)
+        prefs.edit { putString("program", json.encodeToString(updated)) }
+    }
+
+    var activePrograms: Set<String>
+        get() = prefs.getStringSet("program_igang", null).orEmpty().toSet()
+        set(value) = prefs.edit { putStringSet("program_igang", value) }
 
     private val ownServerState = MutableStateFlow(
         prefs.getString("egen_server", null)?.let { runCatching { json.decodeFromString<OwnServer>(it) }.getOrNull() } ?: OwnServer(),

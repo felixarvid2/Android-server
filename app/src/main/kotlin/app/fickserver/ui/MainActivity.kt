@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -44,7 +45,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.fickserver.app
 import app.fickserver.engine.ServerType
 import app.fickserver.service.LocalNetwork
+import app.fickserver.programs.recipes
 import app.fickserver.service.PhoneAddresses
+import app.fickserver.service.ProgramState
+import app.fickserver.service.PublicState
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,6 +60,8 @@ class MainActivity : ComponentActivity() {
 
 private const val HOME = "hem"
 private const val HELP = "hjalp"
+const val PROGRAMS = "docker-program"
+const val DOCKER = "riktig-docker"
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -63,28 +69,44 @@ private fun Main() {
     val app = LocalContext.current.app
     val states by app.servers.states.collectAsStateWithLifecycle()
     val configs by app.settings.configs.collectAsStateWithLifecycle()
-    val public by app.servers.publicAccess.states.collectAsStateWithLifecycle()
+    val programs by app.settings.programs.collectAsStateWithLifecycle()
+    val programStates by app.programs.states.collectAsStateWithLifecycle()
+    val public by app.publicAccess.states.collectAsStateWithLifecycle()
     val addresses by LocalNetwork.addresses.collectAsStateWithLifecycle(PhoneAddresses())
-    // HOME, HELP eller id:t för en server.
+    // HOME, HELP, PROGRAMS, DOCKER eller id:t för en server, ett program eller ett recept.
     var screen by rememberSaveable { mutableStateOf(HOME) }
     val toggle = rememberToggle()
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     val home = { screen = HOME }
+    // Den som öppnade ett program från listan ska tillbaka till listan.
+    var fromList by rememberSaveable { mutableStateOf(false) }
+    val leaveProgram = { screen = if (fromList) PROGRAMS else HOME; fromList = false }
+    val isProgram = programs.any { it.id == screen } || recipes.any { it.id == screen }
 
-    BackHandler(screen != HOME, home)
+    BackHandler(screen != HOME, if (isProgram) leaveProgram else home)
+    val grid = rememberLazyGridState()
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
         SharedTransitionLayout(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             AnimatedContent(screen, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "skärm") { current ->
-                val shared: @Composable (ServerType) -> Modifier = { type ->
-                    Modifier.sharedBounds(rememberSharedContentState(type.id), this@AnimatedContent)
+                val shared: @Composable (String) -> Modifier = { id ->
+                    Modifier.sharedBounds(rememberSharedContentState(id), this@AnimatedContent)
                 }
                 val type = ServerType.byId(current)
                 when {
                     type != null -> DetailScreen(
-                        type, states.getValue(type), configs.getValue(type), public.getValue(type), addresses, insets, shared(type), { toggle(type) }, home,
+                        type, states.getValue(type), configs.getValue(type), public[type.id] ?: PublicState.Off, addresses, insets, shared(type.id), { toggle(type) }, home,
                     )
                     current == HELP -> HelpScreen(insets, home)
-                    else -> HomeScreen(states, configs, public, addresses.local, insets, shared, { screen = it.id }, toggle) { screen = HELP }
+                    current == PROGRAMS -> ProgramsScreen(programs, programStates, insets, { fromList = true; screen = it }, { screen = DOCKER }, home)
+                    current == DOCKER -> DockerGuide(insets, { screen = PROGRAMS }, home)
+                    programs.any { it.id == current } || recipes.any { it.id == current } -> ProgramScreen(
+                        current, programs.firstOrNull { it.id == current }, programStates[current] ?: ProgramState.Off,
+                        public["program:$current"] ?: PublicState.Off, addresses, insets, shared(current), leaveProgram,
+                    )
+                    else -> HomeScreen(
+                        states, configs, programs, programStates, public, addresses.local, insets, grid, shared, { screen = it }, toggle,
+                        { app.programs.toggle(it) },
+                    ) { screen = HELP }
                 }
             }
             // Så att klockan går att läsa när innehållet rullar förbi.

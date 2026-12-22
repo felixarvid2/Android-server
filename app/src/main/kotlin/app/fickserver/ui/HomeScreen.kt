@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,7 +21,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -31,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import app.fickserver.R
 import app.fickserver.engine.ServerConfig
 import app.fickserver.engine.ServerType
+import app.fickserver.programs.Program
+import app.fickserver.service.ProgramState
 import app.fickserver.service.PublicState
 import app.fickserver.service.ServerState
 
@@ -38,17 +45,30 @@ import app.fickserver.service.ServerState
 fun HomeScreen(
     states: Map<ServerType, ServerState>,
     configs: Map<ServerType, ServerConfig>,
-    public: Map<ServerType, PublicState>,
+    programs: List<Program>,
+    programStates: Map<String, ProgramState>,
+    public: Map<String, PublicState>,
     address: String?,
     insets: PaddingValues,
-    tileModifier: @Composable (ServerType) -> Modifier,
-    onOpen: (ServerType) -> Unit,
+    grid: LazyGridState,
+    tileModifier: @Composable (String) -> Modifier,
+    onOpen: (String) -> Unit,
     onToggle: (ServerType) -> Unit,
+    onToggleProgram: (String) -> Unit,
     onHelp: () -> Unit,
 ) {
     val on = serverOrder.filter { states.getValue(it).active }
+    val programsOn = programs.filter { programStates[it.id]?.active == true }
+    val running = on.size + programsOn.size
+    // En server som startas flyttar överst, så listan följer med dit.
+    var shown by rememberSaveable { mutableIntStateOf(running) }
+    LaunchedEffect(running) {
+        if (running > shown) grid.animateScrollToItem(0)
+        shown = running
+    }
     LazyVerticalGrid(
         GridCells.Adaptive(160.dp),
+        state = grid,
         contentPadding = PaddingValues(
             start = 16.dp, end = 16.dp,
             top = insets.calculateTopPadding() + 8.dp, bottom = insets.calculateBottomPadding() + 24.dp,
@@ -56,11 +76,25 @@ fun HomeScreen(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item(key = "huvud", span = { GridItemSpan(maxLineSpan) }) { Header(on.size, address, onHelp) }
+        item(key = "huvud", span = { GridItemSpan(maxLineSpan) }) { Header(running, address, onHelp) }
         items(on, key = { it.id }, span = { GridItemSpan(minOf(2, maxLineSpan)) }) { type ->
+            val starting = states.getValue(type) is ServerState.Starting
             LitTile(
-                type, states.getValue(type), configs.getValue(type), public.getValue(type), address,
-                tileModifier(type).animateItem(), { onOpen(type) }, { onToggle(type) },
+                type.info, starting, if (starting) "Startar" else shownAddress(type, configs.getValue(type), address),
+                accessText(configs.getValue(type).password), public[type.id] ?: PublicState.Off,
+                tileModifier(type.id).animateItem(), { onOpen(type.id) }, { onToggle(type) },
+            )
+        }
+        items(programsOn, key = { it.id }, span = { GridItemSpan(minOf(2, maxLineSpan)) }) { program ->
+            val state = programStates[program.id]
+            LitTile(
+                program.info, state !is ProgramState.Running, when (state) {
+                    is ProgramState.Installing -> state.step
+                    ProgramState.Running -> shownAddress(program, address)
+                    else -> "Startar"
+                },
+                accessText(program), public["program:${program.id}"] ?: PublicState.Off,
+                tileModifier(program.id).animateItem(), { onOpen(program.id) }, { onToggleProgram(program.id) },
             )
         }
         serverGroups.forEach { group ->
@@ -77,8 +111,20 @@ fun HomeScreen(
                 // Den sista får fylla raden om den annars skulle stå ensam.
                 span = { GridItemSpan(if (maxLineSpan == 2 && it == off.last() && off.size % 2 == 1) 2 else 1) },
             ) { type ->
-                OffTile(type, states.getValue(type), tileModifier(type).animateItem(), { onOpen(type) }, { onToggle(type) })
+                OffTile(type, states.getValue(type), tileModifier(type.id).animateItem(), { onOpen(type.id) }, { onToggle(type) })
             }
+        }
+        item(key = "Avancerat", span = { GridItemSpan(maxLineSpan) }) {
+            Text(
+                "Avancerat", Modifier.padding(start = 4.dp, top = 16.dp).animateItem().semantics { heading() },
+                style = MaterialTheme.typography.titleLarge,
+            )
+        }
+        item(key = PROGRAMS, span = { GridItemSpan(minOf(2, maxLineSpan)) }) {
+            LinkTile(R.drawable.ic_box, "Docker-program", "Kör Linux, Node-RED, Gitea och tusentals andra program", tileModifier(PROGRAMS).animateItem()) { onOpen(PROGRAMS) }
+        }
+        item(key = DOCKER, span = { GridItemSpan(minOf(2, maxLineSpan)) }) {
+            LinkTile(R.drawable.ic_board, "Riktig Docker", "Se om din telefon klarar det och hur du gör", tileModifier(DOCKER).animateItem()) { onOpen(DOCKER) }
         }
     }
 }
@@ -137,17 +183,15 @@ private fun OffTile(type: ServerType, state: ServerState, modifier: Modifier, on
 
 @Composable
 private fun LitTile(
-    type: ServerType,
-    state: ServerState,
-    config: ServerConfig,
+    info: ServerInfo,
+    starting: Boolean,
+    address: String,
+    access: String,
     public: PublicState,
-    address: String?,
     modifier: Modifier,
     onOpen: () -> Unit,
     onToggle: () -> Unit,
 ) {
-    val info = type.info
-    val starting = state is ServerState.Starting
     val color by animateColorAsState(if (starting) MaterialTheme.colorScheme.surfaceVariant else info.lit, label = "färg")
     val content by animateColorAsState(if (starting) MaterialTheme.colorScheme.onSurface else Ink, label = "text")
     Surface(onOpen, modifier.fillMaxWidth(), shape = tileShape, color = color, contentColor = content) {
@@ -158,13 +202,10 @@ private fun LitTile(
                 RoundButton(R.drawable.ic_power, "Stoppa ${info.name}", onToggle, background = Ink, tint = Color.White, busy = starting)
             }
             Text(
-                if (starting) "Startar" else shownAddress(type, config, address),
+                address,
                 Modifier.padding(top = 14.dp), style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                config.password?.let { "Kod ${spaced(it)}" } ?: "Öppen för alla på nätverket",
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            Text(access, style = MaterialTheme.typography.bodyMedium)
             if (public != PublicState.Off) Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 AppIcon(R.drawable.ic_public, Modifier.size(20.dp), content)
                 Text(
@@ -179,6 +220,21 @@ private fun LitTile(
         }
     }
 }
+
+@Composable
+private fun LinkTile(icon: Int, title: String, text: String, modifier: Modifier, onOpen: () -> Unit) =
+    Surface(onOpen, modifier.fillMaxWidth(), shape = tileShape, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(Modifier.padding(16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+            AppIcon(icon, Modifier.size(32.dp), if (isSystemInDarkTheme()) programLit else programDeep)
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            AppIcon(R.drawable.ic_chevron, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+fun accessText(password: String?) = password?.let { "Kod ${spaced(it)}" } ?: "Öppen för alla på nätverket"
 
 fun shownAddress(type: ServerType, config: ServerConfig, address: String?) = when {
     address == null -> "Väntar på wifi"

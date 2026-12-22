@@ -48,14 +48,12 @@ sealed interface ServerState {
 }
 
 /** Startar och stoppar servrar. [HostService] håller appen vid liv så länge någon är igång. */
-class ServerManager(private val context: Context, private val settings: Settings) {
+class ServerManager(private val context: Context, private val settings: Settings, private val publicAccess: PublicAccess) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val locks = ServerType.entries.associateWith { Mutex() }
     private val instances = ConcurrentHashMap<ServerType, RunningServer>()
     private val sources = ConcurrentHashMap<ServerType, PhoneSource>()
     private var screenConsent: Intent? = null
-
-    val publicAccess = PublicAccess(settings, scope)
 
     /** Servrar som tjänsten just nu håller i förgrunden. Kamera, mikrofon och skärm får inte öppnas innan dess. */
     val foreground = MutableStateFlow<Set<ServerType>>(emptySet())
@@ -186,7 +184,7 @@ class ServerManager(private val context: Context, private val settings: Settings
     }
 
     /** Appens egen mapp för den här sortens server. Syns när telefonen kopplas till en dator med kabel. */
-    private fun ownFolder(type: ServerType): File {
+    fun ownFolder(type: ServerType): File {
         val name = when (type) {
             ServerType.WEBSITE -> "Webbplats"
             ServerType.MEDIA -> "Media"

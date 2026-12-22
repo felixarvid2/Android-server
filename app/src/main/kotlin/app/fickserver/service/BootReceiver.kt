@@ -13,5 +13,6 @@ class BootReceiver : BroadcastReceiver() {
         // Android tillåter inte att kamera, ljud och skärm startas utan att appen är öppen.
         ServerType.entries.filter { !it.needsScreen && app.settings.config(it).autoStart }
             .forEach { app.servers.start(it, resume = true) }
+        app.settings.programs.value.filter { it.autoStart }.forEach { app.programs.start(it.id, resume = true) }
     }
 }

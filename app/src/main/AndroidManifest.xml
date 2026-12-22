@@ -57,6 +57,8 @@
 
     <queries>
         <package android:name="com.tailscale.ipn" />
+        <package android:name="com.android.virtualization.terminal" />
+        <package android:name="com.google.android.virtualization.terminal" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="http" />

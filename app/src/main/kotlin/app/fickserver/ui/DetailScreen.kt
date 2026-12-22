@@ -63,6 +63,7 @@ import app.fickserver.R
 import app.fickserver.app
 import app.fickserver.data.Settings
 import app.fickserver.engine.Activity
+import app.fickserver.engine.PublicMethod
 import app.fickserver.engine.ServerConfig
 import app.fickserver.engine.ServerType
 import app.fickserver.service.PhoneAddresses
@@ -98,13 +99,27 @@ fun DetailScreen(
     ) {
         Column(Modifier.widthIn(max = 640.dp), Arrangement.spacedBy(24.dp)) {
             RoundButton(R.drawable.ic_back, "Tillbaka", onBack)
-            Hero(type, state, config, addresses.local, heroModifier, onToggle)
+            Hero(type.info, state is ServerState.Running, state is ServerState.Starting, (state as? ServerState.Failed)?.message, heroModifier, onToggle) {
+                Connection(
+                    shownAddress(type, config, addresses.local), { "${type.scheme}://$it:${config.port}" }, addresses.local, config.password,
+                    if (type == ServerType.FTP || type == ServerType.WEBDAV) "mobil" else null, accessText(config.password),
+                    browser = type.isWeb && type != ServerType.WEBDAV,
+                )
+            }
             if (type == ServerType.POLL) Section("Innehåll") {
                 ActionRow("Skriv frågan", config.title.ifBlank { "Fråga och svarsalternativ" }) { dialog = Dialog.PAGE }
             }
             if (type.usesFolder) Content(type, config, configure) { dialog = Dialog.PAGE }
             Section("Så ansluter du") { Steps(type.info.steps) }
-            PublicSection(type, state is ServerState.Running, config, public, addresses.tailscale)
+            PublicSection(
+                PublicTarget(
+                    state is ServerState.Running, config.publicBy, public, config.password, addresses.tailscale,
+                    // FTP öppnar en ny port för varje fil, och det går inte genom en router eller tunnel.
+                    PublicMethod.entries.filter { type.isWeb || type != ServerType.FTP && !it.webOnly },
+                    { "${type.scheme}://$it:${config.port}" }, accessNote(type.mayBeOpen, config.password),
+                ),
+                { servers.publish(type, it) }, { servers.retryPublish(type) },
+            )
             Options(type, config, configure) { dialog = it }
             AnimatedVisibility(activity.lines.isNotEmpty()) { Events(activity) }
         }
@@ -134,17 +149,18 @@ fun DetailScreen(
     }
 }
 
+/** Rutan överst på en sida, som lyser när servern är igång. */
 @Composable
-private fun Hero(
-    type: ServerType,
-    state: ServerState,
-    config: ServerConfig,
-    address: String?,
+fun Hero(
+    info: ServerInfo,
+    running: Boolean,
+    busy: Boolean,
+    problem: String?,
     modifier: Modifier,
     onToggle: () -> Unit,
+    label: String = if (running) "Stoppa" else "Starta",
+    connection: @Composable () -> Unit,
 ) {
-    val info = type.info
-    val running = state is ServerState.Running
     val color by animateColorAsState(if (running) info.lit else MaterialTheme.colorScheme.surfaceContainer, label = "färg")
     val content by animateColorAsState(if (running) Ink else MaterialTheme.colorScheme.onSurface, label = "text")
     Surface(modifier.fillMaxWidth(), RoundedCornerShape(28.dp), color, content) {
@@ -153,60 +169,59 @@ private fun Hero(
                 AppIcon(info.icon, Modifier.size(32.dp), if (running) Ink else if (isSystemInDarkTheme()) info.lit else info.deep)
                 Text(info.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
             }
-            if (running) Connection(type, config, address) else {
+            if (running) connection() else {
                 Text(info.about, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyLarge)
             }
-            if (state is ServerState.Failed) {
-                Text(state.message, Modifier.padding(top = 12.dp), MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
+            if (problem != null) {
+                Text(problem, Modifier.padding(top = 12.dp), MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
             }
             Button(
                 onToggle, Modifier.fillMaxWidth().padding(top = 20.dp).heightIn(min = 60.dp), shape = RoundedCornerShape(30.dp),
                 colors = if (running) ButtonDefaults.buttonColors(Ink, Color.White) else ButtonDefaults.buttonColors(),
             ) {
-                if (state is ServerState.Starting) {
+                if (busy) {
                     CircularProgressIndicator(Modifier.size(22.dp), MaterialTheme.colorScheme.onPrimary, 2.5.dp)
+                    if (label != "Starta") Text(label, Modifier.padding(start = 10.dp), style = MaterialTheme.typography.titleMedium)
                 } else {
                     AppIcon(R.drawable.ic_power, tint = if (running) Color.White else MaterialTheme.colorScheme.onPrimary)
-                    Text(if (running) "Stoppa" else "Starta", Modifier.padding(start = 10.dp), style = MaterialTheme.typography.titleMedium)
+                    Text(label, Modifier.padding(start = 10.dp), style = MaterialTheme.typography.titleMedium)
                 }
             }
         }
     }
 }
 
+/** Adressen, koden och QR-koden för något som är igång. [browser] är sant om det går att öppna i en webbläsare. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Connection(type: ServerType, config: ServerConfig, address: String?) {
+fun Connection(shown: String, url: (host: String) -> String, address: String?, password: String?, user: String?, access: String, browser: Boolean) {
     val context = LocalContext.current
-    val shown = shownAddress(type, config, address)
-    val opensInBrowser = type.isWeb && type != ServerType.WEBDAV
-    val url = "${type.scheme}://${address ?: "127.0.0.1"}:${config.port}"
     // QR-koden innehåller koden, så den som skannar slipper skriva in den.
-    val login = codeLink(config.password)
+    val login = codeLink(password)
 
     SelectionContainer(Modifier.padding(top = 14.dp)) {
         Column {
             Text(shown, style = MaterialTheme.typography.headlineLarge)
-            if (type == ServerType.FTP || type == ServerType.WEBDAV) Text("Användarnamn mobil", style = MaterialTheme.typography.titleMedium)
-            Text(config.password?.let { "Kod ${spaced(it)}" } ?: "Öppen för alla på nätverket", style = MaterialTheme.typography.titleMedium)
+            if (user != null) Text("Användarnamn $user", style = MaterialTheme.typography.titleMedium)
+            Text(access, style = MaterialTheme.typography.titleMedium)
         }
     }
     if (address == null) {
         return Text("Anslut telefonen till wifi för att få en adress.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
     }
     FlowRow(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
-        HeroAction(R.drawable.ic_copy, "Kopiera", onClick = rememberCopy(url))
-        HeroAction(R.drawable.ic_share, "Dela") { context.shareAddress(url, config.password) }
-        if (opensInBrowser) HeroAction(R.drawable.ic_open, "Öppna") {
-            val open = Intent(Intent.ACTION_VIEW, "http://127.0.0.1:${config.port}$login".toUri())
+        HeroAction(R.drawable.ic_copy, "Kopiera", onClick = rememberCopy(url(address)))
+        HeroAction(R.drawable.ic_share, "Dela") { context.shareAddress(url(address), password) }
+        if (browser) HeroAction(R.drawable.ic_open, "Öppna") {
+            val open = Intent(Intent.ACTION_VIEW, (url("127.0.0.1") + login).toUri())
             runCatching { context.startActivity(open) }
                 .onFailure { Toast.makeText(context, "Ingen webbläsare hittades", Toast.LENGTH_SHORT).show() }
         }
     }
-    if (opensInBrowser) {
-        QrCode(url + login, Modifier.padding(top = 20.dp).widthIn(max = 260.dp).fillMaxWidth())
+    if (browser) {
+        QrCode(url(address) + login, Modifier.padding(top = 20.dp).widthIn(max = 260.dp).fillMaxWidth())
         Text(
-            if (config.password == null) "Skanna med kameran på den andra telefonen." else "Skanna med kameran på den andra telefonen. Koden följer med.",
+            if (password == null) "Skanna med kameran på den andra telefonen." else "Skanna med kameran på den andra telefonen. Koden följer med.",
             Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium,
         )
     }
@@ -290,7 +305,7 @@ private fun folderName(folder: String?): String {
 }
 
 @Composable
-private fun Steps(steps: List<String>) = Column(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) {
+fun Steps(steps: List<String>) = Column(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) {
     steps.forEachIndexed { i, step ->
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("${i + 1}", Modifier.width(16.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -346,7 +361,7 @@ private fun Options(
 }
 
 @Composable
-private fun Events(activity: Activity) = Section("Senaste händelser") {
+fun Events(activity: Activity) = Section("Senaste händelser") {
     val time = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     Column(Modifier.padding(20.dp), Arrangement.spacedBy(10.dp)) {
         activity.lines.take(12).forEach { line ->
@@ -368,6 +383,7 @@ fun EditDialog(
     valid: (List<String>) -> Boolean = { true },
     saveLabel: String = "Spara",
     extra: @Composable () -> Unit = {},
+    closeOnSave: Boolean = true,
     onDismiss: () -> Unit,
     onSave: (List<String>) -> Unit,
 ) {
@@ -391,7 +407,7 @@ fun EditDialog(
             }
         },
         confirmButton = {
-            Button({ onSave(values); onDismiss() }, enabled = valid(values)) { Text(saveLabel) }
+            Button({ onSave(values); if (closeOnSave) onDismiss() }, enabled = valid(values)) { Text(saveLabel) }
         },
         dismissButton = { TextButton(onDismiss) { Text("Avbryt") } },
     )

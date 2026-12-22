@@ -48,6 +48,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     packaging {
+        // proot är ett program och måste ligga som en egen fil på telefonen för att gå att starta.
+        jniLibs.useLegacyPackaging = true
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/INDEX.LIST", "/META-INF/DEPENDENCIES")
     }
 }

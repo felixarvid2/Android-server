@@ -94,7 +94,7 @@ private val infos = mapOf(
         listOf(SAME_WIFI, OPEN_ADDRESS),
     ),
     ServerType.WEBHOOK to ServerInfo(
-        "Webhook-mottagare", "Se vad andra tjänster skickar", R.drawable.ic_webhook, Color(0xFFB5C2FF), Color(0xFF3B50C4),
+        "Webhook", "Se vad andra tjänster skickar", R.drawable.ic_webhook, Color(0xFFB5C2FF), Color(0xFF3B50C4),
         "Tar emot alla sorters HTTP-anrop och visar rubriker och innehåll. Vem som helst kan skicka, men bara den som har koden kan läsa.",
         listOf("Skicka anrop till adressen följt av /hook.", "Öppna adressen i en webbläsare för att se dem.", "Välj Snabb länk om tjänsten finns på internet."),
     ),

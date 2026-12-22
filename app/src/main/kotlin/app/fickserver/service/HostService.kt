@@ -24,8 +24,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Förgrundstjänsten som visar notisen och håller telefonen vaken så länge någon server är igång. */
@@ -41,28 +41,35 @@ class HostService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
         val servers = app.servers
+        val programs = app.programs
         val resume = if (intent == null) app.settings.active.filterNot { it.needsScreen }.toSet() else emptySet()
-        goForeground(servers.active + resume)
-        if (intent?.action == STOP_ALL) servers.stopAll()
+        val resumePrograms = if (intent == null) app.settings.activePrograms else emptySet()
+        goForeground(servers.active + resume, programs.active + resumePrograms)
+        if (intent?.action == STOP_ALL) {
+            servers.stopAll()
+            programs.stopAll()
+        }
         // Android har startat om tjänsten efter att appen stängts. Kamera, ljud och skärm får inte startas från bakgrunden.
         resume.forEach { servers.start(it, resume = true) }
+        resumePrograms.forEach { programs.start(it, resume = true) }
 
         if (watcher == null) {
             watcher = scope.launch {
-                servers.states.map { servers.active }.distinctUntilChanged().collect { active ->
+                combine(servers.states, programs.states) { _, _ -> servers.active to programs.active }.distinctUntilChanged().collect { (active, activePrograms) ->
                     app.settings.active = active
-                    if (active.isEmpty()) stopSelf(lastStartId) else goForeground(active)
+                    app.settings.activePrograms = programs.started
+                    if (active.isEmpty() && activePrograms.isEmpty()) stopSelf(lastStartId) else goForeground(active, activePrograms)
                 }
             }
-        } else if (servers.active.isEmpty()) {
+        } else if (servers.active.isEmpty() && programs.active.isEmpty()) {
             stopSelf(startId)
         }
         return START_STICKY
     }
 
-    private fun goForeground(active: Set<ServerType>) {
+    private fun goForeground(active: Set<ServerType>, programs: Set<String>) {
         holdLocks()
-        val notification = notification(active)
+        val notification = notification(active, programs)
         var types = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         val base = types
         if (Build.VERSION.SDK_INT >= 30) {
@@ -80,7 +87,8 @@ class HostService : Service() {
         }
     }
 
-    private fun notification(active: Set<ServerType>): android.app.Notification {
+    private fun notification(active: Set<ServerType>, programs: Set<String>): android.app.Notification {
+        val names = active.sorted().map { it.info.name } + programs.mapNotNull { app.settings.program(it)?.name }
         val channel = NotificationChannel(CHANNEL, "Servrar som är igång", NotificationManager.IMPORTANCE_LOW)
         getSystemService<NotificationManager>()!!.createNotificationChannel(channel)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -89,12 +97,12 @@ class HostService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(if (active.size == 1) "En server är igång" else "${active.size} servrar är igång")
-            .setContentText(active.sorted().joinToString(", ") { it.info.name })
+            .setContentTitle(if (names.size == 1) "En server är igång" else "${names.size} servrar är igång")
+            .setContentText(names.joinToString(", "))
             .setContentIntent(open)
             .setOngoing(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(0, if (active.size == 1) "Stoppa" else "Stoppa alla", stop)
+            .addAction(0, if (names.size == 1) "Stoppa" else "Stoppa alla", stop)
             .build()
     }
 

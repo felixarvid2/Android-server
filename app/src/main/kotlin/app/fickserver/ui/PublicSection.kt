@@ -37,8 +37,6 @@ import app.fickserver.app
 import app.fickserver.data.OwnServer
 import app.fickserver.data.Settings
 import app.fickserver.engine.PublicMethod
-import app.fickserver.engine.ServerConfig
-import app.fickserver.engine.ServerType
 import app.fickserver.service.PublicState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -68,50 +66,62 @@ private val ways = mapOf(
     ),
 )
 
-private fun ServerType.allows(method: PublicMethod) = when (method) {
-    PublicMethod.LOCALHOST_RUN, PublicMethod.SERVEO -> isWeb
-    // FTP öppnar en ny port för varje fil, och det går inte genom en router eller tunnel.
-    else -> this != ServerType.FTP
-}
+/** Tunneltjänsterna skickar bara vidare webbtrafik. */
+val PublicMethod.webOnly get() = this == PublicMethod.LOCALHOST_RUN || this == PublicMethod.SERVEO
+
+/** Det som internetdelen behöver veta om en server eller ett program. */
+class PublicTarget(
+    val running: Boolean,
+    val method: PublicMethod?,
+    val state: PublicState,
+    val password: String?,
+    val tailscale: String?,
+    val methods: List<PublicMethod>,
+    val url: (host: String) -> String,
+    /** Vem som kommer in när det är öppet. */
+    val note: String,
+)
 
 private const val TAILSCALE = "TAILSCALE"
 
 @Composable
-fun PublicSection(type: ServerType, running: Boolean, config: ServerConfig, state: PublicState, tailscale: String?) {
-    val servers = LocalContext.current.app.servers
+fun PublicSection(target: PublicTarget, publish: (PublicMethod?) -> Unit, retry: () -> Unit) {
     // Namnet på ett PublicMethod, eller TAILSCALE.
     var asking by rememberSaveable { mutableStateOf<String?>(null) }
 
     Section("Nå den från internet") {
         when {
-            !running -> Text(
+            !target.running -> Text(
                 "Starta servern, så kan du välja hur den ska nås när du inte är hemma.", Modifier.padding(20.dp),
                 style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            config.publicBy != null -> Link(type, config, config.publicBy, state)
+            target.method != null -> Link(target, target.method, publish, retry)
             else -> {
-                ways.filterKeys(type::allows).forEach { (method, way) ->
+                target.methods.forEach { method ->
+                    val way = ways.getValue(method)
                     ActionRow(way.name, way.summary) { asking = method.name }
                     RowDivider()
                 }
-                ActionRow("Privat med Tailscale", if (tailscale == null) "Säkrast, bara dina egna enheter kommer åt den" else "Påslaget, visa adressen") {
-                    asking = TAILSCALE
-                }
+                ActionRow(
+                    "Privat med Tailscale",
+                    if (target.tailscale == null) "Säkrast, bara dina egna enheter kommer åt den" else "Påslaget, visa adressen",
+                ) { asking = TAILSCALE }
             }
         }
     }
 
     val method = PublicMethod.entries.firstOrNull { it.name == asking }
     when {
-        asking == TAILSCALE -> TailscaleDialog(type, config, tailscale) { asking = null }
-        method == PublicMethod.OWN_SERVER -> OwnServerDialog({ asking = null }) { servers.publish(type, method) }
-        method != null -> ConfirmDialog(type, config, ways.getValue(method), { asking = null }) { servers.publish(type, method) }
+        asking == TAILSCALE -> TailscaleDialog(target) { asking = null }
+        method == PublicMethod.OWN_SERVER -> OwnServerDialog({ asking = null }) { publish(method) }
+        method != null -> ConfirmDialog(target.note, ways.getValue(method), { asking = null }) { publish(method) }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Link(type: ServerType, config: ServerConfig, method: PublicMethod, state: PublicState) {
+private fun Link(target: PublicTarget, method: PublicMethod, publish: (PublicMethod?) -> Unit, retry: () -> Unit) {
+    val state = target.state
     val context = LocalContext.current
     val app = context.app
     Column(Modifier.padding(20.dp), Arrangement.spacedBy(12.dp)) {
@@ -119,17 +129,14 @@ private fun Link(type: ServerType, config: ServerConfig, method: PublicMethod, s
             is PublicState.Open -> {
                 SelectionContainer { Text(state.url.removePrefix("https://"), style = MaterialTheme.typography.headlineSmall) }
                 Text(
-                    when {
-                        config.password != null -> "Alla som har adressen och koden kommer in."
-                        else -> "Alla i hela världen som har adressen kan öppna den."
-                    },
+                    if (target.password != null) "Alla som har adressen och koden kommer in." else "Alla i hela världen som har adressen kan öppna den.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val background = MaterialTheme.colorScheme.surfaceVariant
                     val content = MaterialTheme.colorScheme.onSurface
                     HeroAction(R.drawable.ic_copy, "Kopiera", background, content, rememberCopy(state.url))
-                    HeroAction(R.drawable.ic_share, "Dela", background, content) { context.shareAddress(state.url, config.password) }
+                    HeroAction(R.drawable.ic_share, "Dela", background, content) { context.shareAddress(state.url, target.password) }
                 }
                 if (method == PublicMethod.ROUTER) Text(
                     "Prova adressen med mobildata. Många routrar släpper inte fram den från det egna wifi-nätet.",
@@ -143,9 +150,9 @@ private fun Link(type: ServerType, config: ServerConfig, method: PublicMethod, s
                     SelectionContainer { Text(print, style = MaterialTheme.typography.bodySmall) }
                     Button({
                         app.settings.saveOwnServer(app.settings.ownServer.value.copy(fingerprint = print))
-                        app.servers.retryPublish(type)
+                        retry()
                     }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Godkänn nyckeln") }
-                } ?: Button({ app.servers.retryPublish(type) }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Försök igen") }
+                } ?: Button(retry, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Försök igen") }
             }
             else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
@@ -153,27 +160,27 @@ private fun Link(type: ServerType, config: ServerConfig, method: PublicMethod, s
                 Text(if (retrying) "Får ingen kontakt. Försöker igen." else "Hämtar en adress", style = MaterialTheme.typography.titleMedium)
             }
         }
-        OutlinedButton({ app.servers.publish(type, null) }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Koppla bort från internet") }
+        OutlinedButton({ publish(null) }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Koppla bort från internet") }
     }
 }
 
 @Composable
-private fun ConfirmDialog(type: ServerType, config: ServerConfig, way: Way, onDismiss: () -> Unit, onConfirm: () -> Unit) = AlertDialog(
+private fun ConfirmDialog(note: String, way: Way, onDismiss: () -> Unit, onConfirm: () -> Unit) = AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(way.name, style = MaterialTheme.typography.headlineSmall) },
     text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(way.about, style = MaterialTheme.typography.bodyMedium)
-            Text(accessNote(type, config), style = MaterialTheme.typography.titleSmall)
+            Text(note, style = MaterialTheme.typography.titleSmall)
         }
     },
     confirmButton = { Button({ onConfirm(); onDismiss() }) { Text("Öppna mot internet") } },
     dismissButton = { TextButton(onDismiss) { Text("Avbryt") } },
 )
 
-private fun accessNote(type: ServerType, config: ServerConfig) = when {
-    config.password == null && type.mayBeOpen -> "Ingen kod används. Alla som får adressen kan öppna sidan."
-    config.password != null && Settings.isStrong(config.password) -> "Koden du har nu krävs för att komma in."
+fun accessNote(mayBeOpen: Boolean, password: String?) = when {
+    password == null && mayBeOpen -> "Ingen kod används. Alla som får adressen kan öppna sidan."
+    password != null && Settings.isStrong(password) -> "Koden du har nu krävs för att komma in."
     else -> "Servern får en ny, längre kod. De som redan är anslutna måste skriva in den."
 }
 
@@ -207,9 +214,10 @@ private fun OwnServerDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
 }
 
 @Composable
-private fun TailscaleDialog(type: ServerType, config: ServerConfig, address: String?, onDismiss: () -> Unit) {
+private fun TailscaleDialog(target: PublicTarget, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val url = "${type.scheme}://$address:${config.port}"
+    val address = target.tailscale
+    val url = target.url(address.orEmpty())
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Privat med Tailscale", style = MaterialTheme.typography.headlineSmall) },
