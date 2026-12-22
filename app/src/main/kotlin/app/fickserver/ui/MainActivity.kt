@@ -1,7 +1,9 @@
 package app.fickserver.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -37,10 +39,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.core.content.getSystemService
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.fickserver.app
 import app.fickserver.engine.ServerType
 import app.fickserver.service.LocalNetwork
+import app.fickserver.service.PhoneAddresses
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,7 +63,8 @@ private fun Main() {
     val app = LocalContext.current.app
     val states by app.servers.states.collectAsStateWithLifecycle()
     val configs by app.settings.configs.collectAsStateWithLifecycle()
-    val address by LocalNetwork.address.collectAsStateWithLifecycle(null)
+    val public by app.servers.publicAccess.states.collectAsStateWithLifecycle()
+    val addresses by LocalNetwork.addresses.collectAsStateWithLifecycle(PhoneAddresses())
     // HOME, HELP eller id:t för en server.
     var screen by rememberSaveable { mutableStateOf(HOME) }
     val toggle = rememberToggle()
@@ -76,10 +81,10 @@ private fun Main() {
                 val type = ServerType.byId(current)
                 when {
                     type != null -> DetailScreen(
-                        type, states.getValue(type), configs.getValue(type), address, insets, shared(type), { toggle(type) }, home,
+                        type, states.getValue(type), configs.getValue(type), public.getValue(type), addresses, insets, shared(type), { toggle(type) }, home,
                     )
                     current == HELP -> HelpScreen(insets, home)
-                    else -> HomeScreen(states, configs, address, insets, shared, { screen = it.id }, toggle) { screen = HELP }
+                    else -> HomeScreen(states, configs, public, addresses.local, insets, shared, { screen = it.id }, toggle) { screen = HELP }
                 }
             }
             // Så att klockan går att läsa när innehållet rullar förbi.
@@ -99,31 +104,47 @@ private fun rememberToggle(): (ServerType) -> Unit {
     var waiting by rememberSaveable { mutableStateOf<ServerType?>(null) }
     fun allowed(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
+    val shareScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { answer ->
+        val consent = answer.data
+        if (answer.resultCode == Activity.RESULT_OK && consent != null) app.servers.startScreen(consent)
+    }
+    fun start(type: ServerType) {
+        if (type != ServerType.SCREEN) return app.servers.start(type)
+        shareScreen.launch(context.getSystemService<MediaProjectionManager>()!!.createScreenCaptureIntent())
+    }
+
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val type = waiting
         waiting = null
+        val required = type?.let(::requiredPermission)
         when {
             type == null -> Unit
-            // Utan notistillåtelse fungerar servern ändå, men utan kamera finns inget att visa.
-            type == ServerType.CAMERA && !allowed(Manifest.permission.CAMERA) -> Toast.makeText(
-                context, "Tillåt kameran under Appar i telefonens inställningar för att starta", Toast.LENGTH_LONG,
+            // Utan notistillåtelse fungerar servern ändå, men utan kamera eller mikrofon finns inget att visa.
+            required != null && !allowed(required) -> Toast.makeText(
+                context, "Tillåt ${if (type == ServerType.CAMERA) "kameran" else "mikrofonen"} under Appar i telefonens inställningar för att starta", Toast.LENGTH_LONG,
             ).show()
-            else -> app.servers.start(type)
+            else -> start(type)
         }
     }
     return { type ->
         if (app.servers.states.value.getValue(type).active) app.servers.stop(type) else {
             val missing = buildList {
-                if (type == ServerType.CAMERA && !allowed(Manifest.permission.CAMERA)) add(Manifest.permission.CAMERA)
+                requiredPermission(type)?.takeUnless(::allowed)?.let(::add)
                 if (Build.VERSION.SDK_INT >= 33 && !app.settings.askedForNotifications) {
                     app.settings.askedForNotifications = true
                     if (!allowed(Manifest.permission.POST_NOTIFICATIONS)) add(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }
-            if (missing.isEmpty()) app.servers.start(type) else {
+            if (missing.isEmpty()) start(type) else {
                 waiting = type
                 ask.launch(missing.toTypedArray())
             }
         }
     }
+}
+
+private fun requiredPermission(type: ServerType) = when (type) {
+    ServerType.CAMERA -> Manifest.permission.CAMERA
+    ServerType.SOUND -> Manifest.permission.RECORD_AUDIO
+    else -> null
 }

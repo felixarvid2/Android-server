@@ -31,12 +31,14 @@ import androidx.compose.ui.unit.dp
 import app.fickserver.R
 import app.fickserver.engine.ServerConfig
 import app.fickserver.engine.ServerType
+import app.fickserver.service.PublicState
 import app.fickserver.service.ServerState
 
 @Composable
 fun HomeScreen(
     states: Map<ServerType, ServerState>,
     configs: Map<ServerType, ServerConfig>,
+    public: Map<ServerType, PublicState>,
     address: String?,
     insets: PaddingValues,
     tileModifier: @Composable (ServerType) -> Modifier,
@@ -45,7 +47,6 @@ fun HomeScreen(
     onHelp: () -> Unit,
 ) {
     val on = serverOrder.filter { states.getValue(it).active }
-    val off = serverOrder - on.toSet()
     LazyVerticalGrid(
         GridCells.Adaptive(160.dp),
         contentPadding = PaddingValues(
@@ -57,17 +58,27 @@ fun HomeScreen(
     ) {
         item(key = "huvud", span = { GridItemSpan(maxLineSpan) }) { Header(on.size, address, onHelp) }
         items(on, key = { it.id }, span = { GridItemSpan(minOf(2, maxLineSpan)) }) { type ->
-            LitTile(type, states.getValue(type), configs.getValue(type), address, tileModifier(type).animateItem(), { onOpen(type) }, { onToggle(type) })
+            LitTile(
+                type, states.getValue(type), configs.getValue(type), public.getValue(type), address,
+                tileModifier(type).animateItem(), { onOpen(type) }, { onToggle(type) },
+            )
         }
-        if (on.isNotEmpty() && off.isNotEmpty()) item(key = "fler", span = { GridItemSpan(maxLineSpan) }) {
-            Text("Fler servrar", Modifier.padding(start = 4.dp, top = 16.dp).animateItem().semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-        }
-        items(
-            off, key = { it.id },
-            // Den sista får fylla raden om den annars skulle stå ensam.
-            span = { GridItemSpan(if (maxLineSpan == 2 && it == off.last() && off.size % 2 == 1) 2 else 1) },
-        ) { type ->
-            OffTile(type, states.getValue(type), tileModifier(type).animateItem(), { onOpen(type) }, { onToggle(type) })
+        serverGroups.forEach { group ->
+            val off = group.servers - on.toSet()
+            if (off.isEmpty()) return@forEach
+            item(key = group.name, span = { GridItemSpan(maxLineSpan) }) {
+                Text(
+                    group.name, Modifier.padding(start = 4.dp, top = 16.dp).animateItem().semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            }
+            items(
+                off, key = { it.id },
+                // Den sista får fylla raden om den annars skulle stå ensam.
+                span = { GridItemSpan(if (maxLineSpan == 2 && it == off.last() && off.size % 2 == 1) 2 else 1) },
+            ) { type ->
+                OffTile(type, states.getValue(type), tileModifier(type).animateItem(), { onOpen(type) }, { onToggle(type) })
+            }
         }
     }
 }
@@ -129,6 +140,7 @@ private fun LitTile(
     type: ServerType,
     state: ServerState,
     config: ServerConfig,
+    public: PublicState,
     address: String?,
     modifier: Modifier,
     onOpen: () -> Unit,
@@ -153,13 +165,24 @@ private fun LitTile(
                 config.password?.let { "Kod ${spaced(it)}" } ?: "Öppen för alla på nätverket",
                 style = MaterialTheme.typography.bodyMedium,
             )
+            if (public != PublicState.Off) Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                AppIcon(R.drawable.ic_public, Modifier.size(20.dp), content)
+                Text(
+                    when (public) {
+                        is PublicState.Open -> "Nås från internet"
+                        is PublicState.Failed -> "Internetlänken fungerar inte"
+                        else -> "Ansluter till internet"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                )
+            }
         }
     }
 }
 
 fun shownAddress(type: ServerType, config: ServerConfig, address: String?) = when {
     address == null -> "Väntar på wifi"
-    type == ServerType.FTP -> "ftp://$address:${config.port}"
+    !type.isWeb -> "${type.scheme}://$address:${config.port}"
     else -> "$address:${config.port}"
 }
 

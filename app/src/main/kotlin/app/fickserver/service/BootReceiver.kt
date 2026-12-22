@@ -10,7 +10,8 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val app = context.app
-        // Android tillåter inte att kameran startas utan att appen är öppen.
-        ServerType.entries.filter { it != ServerType.CAMERA && app.settings.config(it).autoStart }.forEach(app.servers::start)
+        // Android tillåter inte att kamera, ljud och skärm startas utan att appen är öppen.
+        ServerType.entries.filter { !it.needsScreen && app.settings.config(it).autoStart }
+            .forEach { app.servers.start(it, resume = true) }
     }
 }

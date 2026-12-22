@@ -50,7 +50,8 @@ class WrongLoginException : IOException("Inloggningen nekades")
 
 /** Leder trafik från en adress på internet till en port i telefonen, som `ssh -R`. */
 class SshTunnel(private val target: SshTarget, private val localPort: Int, private val key: SshKey) : Closeable {
-    private var session: Session? = null
+    @Volatile private var session: Session? = null
+    @Volatile private var closed = false
 
     /**
      * Ansluter och kör tills tunneln bryts. [onUrl] anropas när adressen är känd, och igen om tjänsten byter den.
@@ -70,7 +71,10 @@ class SshTunnel(private val target: SshTarget, private val localPort: Int, priva
         session.setServerAliveInterval(20_000)
         session.serverAliveCountMax = 2
         try {
+            if (closed) return
             session.connect(20_000)
+            // En anslutning går inte att avbryta halvvägs, så kontrollera om någon ångrat sig under tiden.
+            if (closed) return
             session.setPortForwardingR("*", target.remotePort, "127.0.0.1", localPort)
             // Tjänsterna skriver ut adressen i terminalen.
             val shell = session.openChannel("shell") as ChannelShell
@@ -93,6 +97,7 @@ class SshTunnel(private val target: SshTarget, private val localPort: Int, priva
     }
 
     override fun close() {
+        closed = true
         session?.disconnect()
     }
 

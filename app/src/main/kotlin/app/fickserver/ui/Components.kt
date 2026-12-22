@@ -97,13 +97,13 @@ fun ActionRow(title: String, detail: String? = null, onClick: () -> Unit) = Row(
 }
 
 @Composable
-fun SwitchRow(title: String, detail: String? = null, checked: Boolean, onChange: (Boolean) -> Unit) = Row(
-    Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = onChange).then(rowPadding),
+fun SwitchRow(title: String, detail: String? = null, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) = Row(
+    Modifier.fillMaxWidth().toggleable(checked, enabled, role = Role.Switch, onValueChange = onChange).then(rowPadding),
     Arrangement.spacedBy(16.dp),
     Alignment.CenterVertically,
 ) {
     Labels(title, detail)
-    Switch(checked, onCheckedChange = null)
+    Switch(checked, onCheckedChange = null, enabled = enabled)
 }
 
 @Composable

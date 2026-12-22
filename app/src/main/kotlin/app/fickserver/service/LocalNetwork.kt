@@ -9,29 +9,40 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.SocketException
 
+/** [local] är adressen på wifi, [tailscale] den privata adressen om Tailscale är påslaget. */
+data class PhoneAddresses(val local: String? = null, val tailscale: String? = null)
+
 object LocalNetwork {
     /**
-     * Telefonens adress på det lokala nätet, eller null. Frågar om med jämna mellanrum, för Android
-     * säger inte till när telefonens egen surfzon slås på. Körs bara medan appen syns.
+     * Frågar om med jämna mellanrum, för Android säger inte till när telefonens egen surfzon slås på.
+     * Körs bara medan appen syns.
      */
-    val address = flow {
+    val addresses = flow {
         while (true) {
-            emit(find())
+            emit(PhoneAddresses(findAddress(), findTailscale()))
             delay(3_000)
         }
     }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
-    private fun find(): String? = try {
-        NetworkInterface.getNetworkInterfaces()?.asSequence().orEmpty()
+    fun findAddress(): String? = addresses { rank(it) }.firstOrNull { it.isSiteLocalAddress }?.hostAddress
+
+    /** Tailscale använder 100.64.0.0/10 på en VPN-anslutning. */
+    private fun findTailscale(): String? = addresses { if (it.startsWith("tun")) 0 else null }.firstOrNull {
+        val (a, b) = it.address.map { byte -> byte.toInt() and 255 }
+        a == 100 && b in 64..127
+    }?.hostAddress
+
+    private fun addresses(rank: (String) -> Int?): Sequence<Inet4Address> = try {
+        NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
             .filter { it.isUp && !it.isLoopback && rank(it.name) != null }
             .sortedBy { rank(it.name) }
-            .flatMap { it.inetAddresses.asSequence() }
-            .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
+            .flatMap { it.inetAddresses.toList() }
+            .filterIsInstance<Inet4Address>().asSequence()
     } catch (_: SocketException) {
-        null
+        emptySequence()
     }
 
-    /** Wifi först, sedan surfzon och kabel. Mobilnätet (rmnet, ccmni) och VPN går inte att nå hemifrån. */
+    /** Wifi först, sedan surfzon och kabel. Mobilnätet (rmnet, ccmni) går inte att nå hemifrån. */
     private fun rank(name: String) = when {
         name.startsWith("wlan") -> 0
         name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap") -> 1

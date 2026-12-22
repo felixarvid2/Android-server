@@ -34,8 +34,12 @@ private val questions = listOf(
         "När du startar en server här kan datorer, surfplattor och andra telefoner hämta saker från din telefon.",
     "Vem kan ansluta?" to "Alla som är på samma wifi och har koden. En server utan kod är öppen för hela nätverket, " +
         "så använd kod på wifi som du delar med andra, till exempel på jobbet eller ett hotell.",
-    "Går det att nå telefonen hemifrån när jag är ute?" to "Nej, inte direkt. Servrarna är gjorda för det lokala nätverket, " +
-        "och trafiken är inte krypterad. Vill du nå telefonen utifrån är en VPN-app som Tailscale det säkraste sättet.",
+    "Hur når jag telefonen när jag inte är hemma?" to "Starta en server, öppna den och välj ett sätt under Nå den från internet. " +
+        "Snabb länk är enklast och fungerar även på mobilnätet. Tailscale är säkrast om bara du ska ha tillgång.",
+    "Är det farligt att öppna den mot internet?" to "Alla som har adressen kan försöka ansluta. Därför byter appen till en lång kod " +
+        "på allt utom webbplatser och omröstningar. Dela bara det som behövs och koppla bort när du är klar.",
+    "Är trafiken krypterad?" to "På det egna nätverket och genom routern är den inte det. En snabb länk är krypterad mellan besökaren " +
+        "och tunneltjänsten, men tjänsten själv kan se innehållet. Med Tailscale är det krypterat hela vägen.",
     "Den andra enheten hittar inte adressen" to "Kontrollera att båda är på samma wifi och att den andra enheten inte använder mobildata. " +
         "Gästnätverk stoppar ofta enheter från att prata med varandra. Prova då telefonens egen surfzon.",
     "Adressen har ändrats" to "Routern delar ut adresser och kan byta dem ibland. I routerns inställningar går det oftast att " +

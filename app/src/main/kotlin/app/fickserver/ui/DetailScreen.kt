@@ -1,6 +1,7 @@
 package app.fickserver.ui
 
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -53,6 +54,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -62,6 +65,8 @@ import app.fickserver.data.Settings
 import app.fickserver.engine.Activity
 import app.fickserver.engine.ServerConfig
 import app.fickserver.engine.ServerType
+import app.fickserver.service.PhoneAddresses
+import app.fickserver.service.PublicState
 import app.fickserver.service.ServerState
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -74,7 +79,8 @@ fun DetailScreen(
     type: ServerType,
     state: ServerState,
     config: ServerConfig,
-    address: String?,
+    public: PublicState,
+    addresses: PhoneAddresses,
     insets: PaddingValues,
     heroModifier: Modifier,
     onToggle: () -> Unit,
@@ -92,9 +98,13 @@ fun DetailScreen(
     ) {
         Column(Modifier.widthIn(max = 640.dp), Arrangement.spacedBy(24.dp)) {
             RoundButton(R.drawable.ic_back, "Tillbaka", onBack)
-            Hero(type, state, config, address, heroModifier, onToggle)
-            if (type == ServerType.WEBSITE || type.usesFolder) Content(type, config, configure) { dialog = Dialog.PAGE }
+            Hero(type, state, config, addresses.local, heroModifier, onToggle)
+            if (type == ServerType.POLL) Section("Innehåll") {
+                ActionRow("Skriv frågan", config.title.ifBlank { "Fråga och svarsalternativ" }) { dialog = Dialog.PAGE }
+            }
+            if (type.usesFolder) Content(type, config, configure) { dialog = Dialog.PAGE }
             Section("Så ansluter du") { Steps(type.info.steps) }
+            PublicSection(type, state is ServerState.Running, config, public, addresses.tailscale)
             Options(type, config, configure) { dialog = it }
             AnimatedVisibility(activity.lines.isNotEmpty()) { Events(activity) }
         }
@@ -102,8 +112,9 @@ fun DetailScreen(
 
     when (dialog) {
         Dialog.CODE -> EditDialog(
-            "Välj en kod", listOf(Field("Kod", config.password.orEmpty())), "Minst 4 tecken. Undvik koder som går lätt att gissa.",
-            valid = { it[0].trim().length >= 4 }, onDismiss = { dialog = null },
+            "Välj en kod", listOf(Field("Kod", config.password.orEmpty())),
+            if (config.publicBy == null) "Minst 4 tecken. Undvik koder som är lätta att gissa." else "Minst 8 tecken, eftersom servern nås från internet.",
+            valid = { it[0].trim().length >= if (config.publicBy == null) 4 else 8 }, onDismiss = { dialog = null },
         ) { values -> configure { it.copy(password = values[0].trim()) } }
 
         Dialog.PORT -> EditDialog(
@@ -111,7 +122,10 @@ fun DetailScreen(
             valid = { it[0].toIntOrNull() in 1024..65535 }, onDismiss = { dialog = null },
         ) { values -> configure { it.copy(port = values[0].toInt()) } }
 
-        Dialog.PAGE -> EditDialog(
+        Dialog.PAGE -> if (type == ServerType.POLL) EditDialog(
+            "Skriv frågan", listOf(Field("Fråga", config.title), Field("Svar, ett per rad", config.text, lines = 4)),
+            "Om du ändrar något börjar räkningen om.", valid = { it[1].lines().count(String::isNotBlank) in 2..20 }, onDismiss = { dialog = null },
+        ) { values -> configure { it.copy(title = values[0].trim(), text = values[1].trim()) } } else EditDialog(
             "Skriv din sida", listOf(Field("Rubrik", config.title), Field("Text", config.text, lines = 5)),
             "Visas så länge mappen saknar en egen index.html.", onDismiss = { dialog = null },
         ) { values -> configure { it.copy(title = values[0].trim(), text = values[1].trim()) } }
@@ -164,17 +178,16 @@ private fun Hero(
 @Composable
 private fun Connection(type: ServerType, config: ServerConfig, address: String?) {
     val context = LocalContext.current
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
     val shown = shownAddress(type, config, address)
+    val opensInBrowser = type.isWeb && type != ServerType.WEBDAV
     val url = "${type.scheme}://${address ?: "127.0.0.1"}:${config.port}"
     // QR-koden innehåller koden, så den som skannar slipper skriva in den.
-    val login = config.password?.let { "/?kod=${Uri.encode(it)}" }.orEmpty()
+    val login = codeLink(config.password)
 
     SelectionContainer(Modifier.padding(top = 14.dp)) {
         Column {
             Text(shown, style = MaterialTheme.typography.headlineLarge)
-            if (type == ServerType.FTP) Text("Användarnamn mobil", style = MaterialTheme.typography.titleMedium)
+            if (type == ServerType.FTP || type == ServerType.WEBDAV) Text("Användarnamn mobil", style = MaterialTheme.typography.titleMedium)
             Text(config.password?.let { "Kod ${spaced(it)}" } ?: "Öppen för alla på nätverket", style = MaterialTheme.typography.titleMedium)
         }
     }
@@ -182,21 +195,15 @@ private fun Connection(type: ServerType, config: ServerConfig, address: String?)
         return Text("Anslut telefonen till wifi för att få en adress.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
     }
     FlowRow(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
-        HeroAction(R.drawable.ic_copy, "Kopiera") {
-            scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Adress", url))) }
-        }
-        HeroAction(R.drawable.ic_share, "Dela") {
-            val code = config.password?.let { "\nKod: $it" }.orEmpty()
-            val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url + code)
-            context.startActivity(Intent.createChooser(share, null))
-        }
-        if (type != ServerType.FTP) HeroAction(R.drawable.ic_open, "Öppna") {
+        HeroAction(R.drawable.ic_copy, "Kopiera", onClick = rememberCopy(url))
+        HeroAction(R.drawable.ic_share, "Dela") { context.shareAddress(url, config.password) }
+        if (opensInBrowser) HeroAction(R.drawable.ic_open, "Öppna") {
             val open = Intent(Intent.ACTION_VIEW, "http://127.0.0.1:${config.port}$login".toUri())
             runCatching { context.startActivity(open) }
                 .onFailure { Toast.makeText(context, "Ingen webbläsare hittades", Toast.LENGTH_SHORT).show() }
         }
     }
-    if (type != ServerType.FTP) {
+    if (opensInBrowser) {
         QrCode(url + login, Modifier.padding(top = 20.dp).widthIn(max = 260.dp).fillMaxWidth())
         Text(
             if (config.password == null) "Skanna med kameran på den andra telefonen." else "Skanna med kameran på den andra telefonen. Koden följer med.",
@@ -205,12 +212,31 @@ private fun Connection(type: ServerType, config: ServerConfig, address: String?)
     }
 }
 
+/** Koden läggs efter #. Den delen stannar i webbläsaren och syns inte i någons loggar på vägen. */
+fun codeLink(password: String?) = password?.let { "/#kod=${Uri.encode(it)}" }.orEmpty()
+
 @Composable
-private fun HeroAction(icon: Int, label: String, onClick: () -> Unit) = Surface(
-    onClick, shape = RoundedCornerShape(24.dp), color = Color.White.copy(alpha = 0.45f), contentColor = Ink,
-) {
+fun rememberCopy(text: String): () -> Unit {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    return { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Adress", text))) } }
+}
+
+fun Context.shareAddress(url: String, password: String?) {
+    val text = url + password?.let { "\nKod: $it" }.orEmpty()
+    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null))
+}
+
+@Composable
+fun HeroAction(
+    icon: Int,
+    label: String,
+    background: Color = Color.White.copy(alpha = 0.45f),
+    content: Color = Ink,
+    onClick: () -> Unit,
+) = Surface(onClick, shape = RoundedCornerShape(24.dp), color = background, contentColor = content) {
     Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-        AppIcon(icon, Modifier.size(20.dp), Ink)
+        AppIcon(icon, Modifier.size(20.dp), content)
         Text(label, style = MaterialTheme.typography.labelLarge)
     }
 }
@@ -242,7 +268,7 @@ private fun Content(type: ServerType, config: ServerConfig, configure: ((ServerC
             RowDivider()
         }
         ActionRow("Lägg till filer", "Kopierar filer till mappen som delas") {
-            pickFiles.launch(arrayOf(if (type == ServerType.WEBSITE) "text/*" else "*/*", "image/*", "*/*"))
+            pickFiles.launch(arrayOf("*/*"))
         }
         RowDivider()
         ActionRow("Mapp som delas", folderName(config.folder)) {
@@ -280,9 +306,17 @@ private fun Options(
     configure: ((ServerConfig) -> ServerConfig) -> Unit,
     show: (Dialog) -> Unit,
 ) = Section("Inställningar") {
+    val locked = config.publicBy != null && !type.mayBeOpen
     SwitchRow(
-        "Kräv kod", if (config.password == null) "Alla på nätverket släpps in" else "Bara den som har koden släpps in", config.password != null,
-    ) { on -> configure { it.copy(password = if (on) Settings.newCode() else null) } }
+        "Kräv kod",
+        when {
+            locked -> "Behövs så länge servern nås från internet"
+            config.password == null -> "Alla på nätverket släpps in"
+            type == ServerType.WEBHOOK -> "Gäller bara den som vill läsa anropen"
+            else -> "Bara den som har koden släpps in"
+        },
+        config.password != null, enabled = !locked,
+    ) { on -> configure { it.copy(password = if (on) (if (config.publicBy == null) Settings.newCode() else Settings.newStrongCode()) else null) } }
     if (config.password != null) {
         RowDivider()
         ActionRow("Kod", spaced(config.password)) { show(Dialog.CODE) }
@@ -293,7 +327,7 @@ private fun Options(
         RowDivider()
         SwitchRow(
             "Tillåt borttagning",
-            if (type == ServerType.FTP) "Andra kan ta bort, byta namn på och ersätta filer" else "Andra kan ta bort filer för gott",
+            if (type != ServerType.FILES) "Andra kan ta bort, byta namn på och ersätta filer" else "Andra kan ta bort filer för gott",
             config.allowDelete,
         ) { on -> configure { it.copy(allowDelete = on) } }
     }
@@ -302,11 +336,10 @@ private fun Options(
         SwitchRow("Använd frontkameran", "Kameran på skärmens sida", config.frontCamera) { on -> configure { it.copy(frontCamera = on) } }
         RowDivider()
         SwitchRow("Högre bildkvalitet", "Kräver bra wifi och drar mer batteri", config.highQuality) { on -> configure { it.copy(highQuality = on) } }
-    } else {
+    }
+    if (!type.needsScreen) {
         RowDivider()
-        SwitchRow("Starta med telefonen", "Servern startar själv efter en omstart", config.autoStart) { on ->
-            configure { it.copy(autoStart = on) }
-        }
+        SwitchRow("Starta med telefonen", "Servern startar själv efter en omstart", config.autoStart) { on -> configure { it.copy(autoStart = on) } }
     }
     RowDivider()
     ActionRow("Port", "${config.port}. Ändra bara om numret redan används.") { show(Dialog.PORT) }
@@ -325,14 +358,16 @@ private fun Events(activity: Activity) = Section("Senaste händelser") {
     }
 }
 
-private class Field(val label: String, val value: String, val number: Boolean = false, val lines: Int = 1)
+class Field(val label: String, val value: String, val number: Boolean = false, val lines: Int = 1, val secret: Boolean = false)
 
 @Composable
-private fun EditDialog(
+fun EditDialog(
     title: String,
     fields: List<Field>,
     help: String,
     valid: (List<String>) -> Boolean = { true },
+    saveLabel: String = "Spara",
+    extra: @Composable () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (List<String>) -> Unit,
 ) {
@@ -341,20 +376,22 @@ private fun EditDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, style = MaterialTheme.typography.headlineSmall) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
                 fields.forEachIndexed { i, field ->
                     OutlinedTextField(
                         values[i], { new -> values = values.toMutableList().also { it[i] = new } }, Modifier.fillMaxWidth(),
                         label = { Text(field.label) }, singleLine = field.lines == 1, minLines = field.lines, maxLines = 8,
-                        keyboardOptions = KeyboardOptions(keyboardType = if (field.number) KeyboardType.Number else KeyboardType.Text),
+                        keyboardOptions = KeyboardOptions(keyboardType = if (field.number) KeyboardType.Number else if (field.secret) KeyboardType.Password else KeyboardType.Text),
+                        visualTransformation = if (field.secret) PasswordVisualTransformation() else VisualTransformation.None,
                         shape = RoundedCornerShape(16.dp),
                     )
                 }
                 Text(help, style = MaterialTheme.typography.bodySmall)
+                extra()
             }
         },
         confirmButton = {
-            Button({ onSave(values); onDismiss() }, enabled = valid(values)) { Text("Spara") }
+            Button({ onSave(values); onDismiss() }, enabled = valid(values)) { Text(saveLabel) }
         },
         dismissButton = { TextButton(onDismiss) { Text("Avbryt") } },
     )

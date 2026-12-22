@@ -4,11 +4,25 @@ import android.content.Context
 import androidx.core.content.edit
 import app.fickserver.engine.ServerConfig
 import app.fickserver.engine.ServerType
+import app.fickserver.net.SshKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.security.SecureRandom
+
+/** En egen server på internet som telefonen kan nås genom. */
+@Serializable
+data class OwnServer(
+    val host: String = "",
+    val port: Int = 22,
+    val user: String = "",
+    /** Tomt om appens egen nyckel ska användas. */
+    val password: String = "",
+    /** Serverns nyckel, när användaren har godkänt den. */
+    val fingerprint: String? = null,
+)
 
 /** Allt som ska finnas kvar till nästa gång appen öppnas. */
 class Settings(context: Context) {
@@ -25,6 +39,28 @@ class Settings(context: Context) {
         get() = prefs.getStringSet("igang", null).orEmpty().mapNotNull { ServerType.byId(it) }.toSet()
         set(value) = prefs.edit { putStringSet("igang", value.map { it.id }.toSet()) }
 
+    private val ownServerState = MutableStateFlow(
+        prefs.getString("egen_server", null)?.let { runCatching { json.decodeFromString<OwnServer>(it) }.getOrNull() } ?: OwnServer(),
+    )
+    val ownServer = ownServerState.asStateFlow()
+
+    fun saveOwnServer(server: OwnServer) {
+        ownServerState.value = server
+        prefs.edit { putString("egen_server", json.encodeToString(server)) }
+    }
+
+    /** Skapas första gången den behövs. Tar en stund, så anropa inte från gränssnittets tråd. */
+    @get:Synchronized
+    val sshKey: SshKey
+        get() {
+            val private = prefs.getString("ssh_privat", null)
+            val public = prefs.getString("ssh_publik", null)
+            if (private != null && public != null) return SshKey(private.toByteArray(), public)
+            return SshKey.generate().also {
+                prefs.edit { putString("ssh_privat", it.private.decodeToString()).putString("ssh_publik", it.public) }
+            }
+        }
+
     var askedForNotifications: Boolean
         get() = prefs.getBoolean("fragat_notiser", false)
         set(value) = prefs.edit { putBoolean("fragat_notiser", value) }
@@ -40,15 +76,27 @@ class Settings(context: Context) {
         prefs.getString(type.id, null)?.let { runCatching { json.decodeFromString<ServerConfig>(it) }.getOrNull() }
             ?: ServerConfig(
                 port = type.defaultPort,
-                // Det som kan visa något privat är låst från början. Webbplats och chatt är till för andra.
-                password = if (type == ServerType.WEBSITE || type == ServerType.CHAT) null else newCode(),
+                // Det som kan visa något privat är låst från början. Det som är till för att delas med andra är öppet på det egna nätverket.
+                password = if (type in setOf(ServerType.WEBSITE, ServerType.CHAT, ServerType.POLL, ServerType.NOTES)) null else newCode(),
             ).also { save(type, it) }
 
     private fun save(type: ServerType, config: ServerConfig) = prefs.edit { putString(type.id, json.encodeToString(config)) }
 
     companion object {
         private val random = SecureRandom()
+
+        /** Kort kod för det egna nätverket. */
         fun newCode() = (100_000 + random.nextInt(900_000)).toString()
+
+        /** Lång kod för internet, där vem som helst kan gissa. Utan tecken som är lätta att förväxla. */
+        fun newStrongCode(): String {
+            val letters = "abcdefghjkmnpqrstuvwxyz23456789"
+            fun part() = String(CharArray(5) { letters[random.nextInt(letters.length)] })
+            return "${part()}-${part()}"
+        }
+
+        fun isStrong(code: String) = code.length >= 8
+
         private fun randomHex() = ByteArray(32).also(random::nextBytes).joinToString("") { "%02x".format(it) }
     }
 }

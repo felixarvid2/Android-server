@@ -41,11 +41,11 @@ class HostService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
         val servers = app.servers
-        val resume = if (intent == null) app.settings.active - ServerType.CAMERA else emptySet()
+        val resume = if (intent == null) app.settings.active.filterNot { it.needsScreen }.toSet() else emptySet()
         goForeground(servers.active + resume)
         if (intent?.action == STOP_ALL) servers.stopAll()
-        // Android har startat om tjänsten efter att appen stängts. Kameran får inte startas från bakgrunden.
-        resume.forEach(servers::start)
+        // Android har startat om tjänsten efter att appen stängts. Kamera, ljud och skärm får inte startas från bakgrunden.
+        resume.forEach { servers.start(it, resume = true) }
 
         if (watcher == null) {
             watcher = scope.launch {
@@ -63,13 +63,20 @@ class HostService : Service() {
     private fun goForeground(active: Set<ServerType>) {
         holdLocks()
         val notification = notification(active)
-        val base = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-        val camera = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
+        var types = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+        val base = types
+        if (Build.VERSION.SDK_INT >= 30) {
+            if (ServerType.CAMERA in active) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            if (ServerType.SOUND in active) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        if (Build.VERSION.SDK_INT >= 29 && ServerType.SCREEN in active) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         try {
-            ServiceCompat.startForeground(this, NOTIFICATION, notification, if (ServerType.CAMERA in active) base or camera else base)
+            ServiceCompat.startForeground(this, NOTIFICATION, notification, types)
+            app.servers.foreground.value = active
         } catch (e: SecurityException) {
-            Log.w("Fickserver", "Kameran får inte användas i bakgrunden", e)
+            Log.w("Fickserver", "Tillåtelse saknas för kamera, mikrofon eller skärm", e)
             ServiceCompat.startForeground(this, NOTIFICATION, notification, base)
+            app.servers.foreground.value = active.filterNot { it.needsScreen }.toSet()
         }
     }
 
@@ -103,6 +110,7 @@ class HostService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        app.servers.foreground.value = emptySet()
         wakeLock?.release()
         wifiLock?.release()
     }

@@ -1,5 +1,6 @@
 package app.fickserver.service
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -11,6 +12,7 @@ import app.fickserver.data.Settings
 import app.fickserver.engine.ActivityLog
 import app.fickserver.engine.FileStorage
 import app.fickserver.engine.PortInUseException
+import app.fickserver.engine.PublicMethod
 import app.fickserver.engine.RunningServer
 import app.fickserver.engine.ServerConfig
 import app.fickserver.engine.ServerEnv
@@ -22,13 +24,16 @@ import app.fickserver.engine.startServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -44,11 +49,17 @@ sealed interface ServerState {
 
 /** Startar och stoppar servrar. [HostService] håller appen vid liv så länge någon är igång. */
 class ServerManager(private val context: Context, private val settings: Settings) {
-    private class Instance(val server: RunningServer, val camera: CameraSource?)
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val locks = ServerType.entries.associateWith { Mutex() }
-    private val instances = ConcurrentHashMap<ServerType, Instance>()
+    private val instances = ConcurrentHashMap<ServerType, RunningServer>()
+    private val sources = ConcurrentHashMap<ServerType, PhoneSource>()
+    private var screenConsent: Intent? = null
+
+    val publicAccess = PublicAccess(settings, scope)
+
+    /** Servrar som tjänsten just nu håller i förgrunden. Kamera, mikrofon och skärm får inte öppnas innan dess. */
+    val foreground = MutableStateFlow<Set<ServerType>>(emptySet())
+
     private val logs = ServerType.entries.associateWith { ActivityLog() }
 
     private val state = MutableStateFlow(ServerType.entries.associateWith<ServerType, ServerState> { ServerState.Off })
@@ -58,8 +69,11 @@ class ServerManager(private val context: Context, private val settings: Settings
 
     val active get() = states.value.filterValues { it.active }.keys
 
-    fun start(type: ServerType) {
+    /** [resume] är sant när telefonen eller Android startar servern igen, och då återupptas även internetlänken. */
+    fun start(type: ServerType, resume: Boolean = false) {
         if (states.value.getValue(type).active) return
+        // Något som startas för hand ska aldrig hamna på internet av misstag.
+        if (!resume) settings.update(type) { it.copy(publicBy = null) }
         set(type, ServerState.Starting)
         try {
             ContextCompat.startForegroundService(context, Intent(context, HostService::class.java))
@@ -70,7 +84,14 @@ class ServerManager(private val context: Context, private val settings: Settings
         sync(type)
     }
 
+    /** Skärmdelning kräver ett nytt ja från användaren varje gång. */
+    fun startScreen(consent: Intent) {
+        screenConsent = consent
+        start(ServerType.SCREEN)
+    }
+
     fun stop(type: ServerType) {
+        settings.update(type) { it.copy(publicBy = null) }
         set(type, ServerState.Off)
         sync(type)
     }
@@ -81,49 +102,76 @@ class ServerManager(private val context: Context, private val settings: Settings
     fun configure(type: ServerType, change: (ServerConfig) -> ServerConfig) {
         val before = settings.config(type)
         settings.update(type, change)
-        val sameServer = settings.config(type).copy(autoStart = before.autoStart) == before
-        if (sameServer || !states.value.getValue(type).active) return
-        sync(type, restart = true)
+        if (!states.value.getValue(type).active) return
+        val sameServer = settings.config(type).copy(autoStart = before.autoStart, publicBy = before.publicBy) == before
+        sync(type, restart = !sameServer)
     }
+
+    /** Gör servern nåbar från internet, eller kopplar bort den om [method] är null. */
+    fun publish(type: ServerType, method: PublicMethod?) = configure(type) {
+        val weak = it.password?.let(Settings::isStrong)?.not() ?: !type.mayBeOpen
+        it.copy(publicBy = method, password = if (method != null && weak) Settings.newStrongCode() else it.password)
+    }
+
+    fun retryPublish(type: ServerType) = publicAccess.update(type, settings.config(type), retry = true)
 
     /** Får verkligheten att stämma med önskat läge. Ordningen på snabba tryck spelar därför ingen roll. */
     private fun sync(type: ServerType, restart: Boolean = false) = scope.launch {
         locks.getValue(type).withLock {
             val wanted = states.value.getValue(type).active
-            if (!wanted || restart) close(type)
+            // Ett ja till skärmdelning gäller en gång, så den källan måste överleva en omstart av servern.
+            if (!wanted || restart) close(type, keepSource = wanted && type == ServerType.SCREEN)
             if (wanted && instances[type] == null) open(type)
             // Användaren kan ha tryckt på stopp under starten. Då ligger redan en ny avstämning på kö.
             state.update { if (instances[type] != null && it.getValue(type).active) it + (type to ServerState.Running) else it }
+            publicAccess.update(type, settings.config(type).takeIf { instances[type] != null })
         }
     }
 
     private suspend fun open(type: ServerType) {
         val config = settings.config(type)
-        var camera: CameraSource? = null
         try {
             val storage = if (type.usesFolder) storage(type) else null
             if (storage != null && storage.stat("") == null) throw IOException("Mappen saknas")
-            if (type == ServerType.CAMERA) {
-                camera = CameraSource(context)
-                camera.open(config.frontCamera, config.highQuality)
-            }
+            if (type.needsScreen) withTimeout(10_000) { foreground.first { type in it } }
+            val source = sources[type] ?: openSource(type, config)?.also { sources[type] = it }
             val thumbnails = if (type == ServerType.MEDIA) thumbnails(type, storage!!) else null
-            val env = ServerEnv(
-                type, config, log(type), settings.secret, storage, context.filesDir, camera,
-                thumbnail = { thumbnails?.get(it) },
+            instances[type] = startServer(
+                ServerEnv(
+                    type, config, log(type), settings.secret, storage, context.filesDir, source,
+                    thumbnail = { thumbnails?.get(it) },
+                    status = { phoneStatus(context) },
+                ),
             )
-            instances[type] = Instance(startServer(env), camera)
         } catch (e: Exception) {
             Log.w(TAG, "${type.id} kunde inte starta", e)
-            camera?.close()
+            sources.remove(type)?.close()
             state.update { if (it.getValue(type).active) it + (type to ServerState.Failed(explain(e))) else it }
         }
     }
 
-    private suspend fun close(type: ServerType) {
-        val instance = instances.remove(type) ?: return
-        instance.server.stop()
-        instance.camera?.close()
+    @SuppressLint("MissingPermission") // Gränssnittet frågar innan servern startas, och ett nej blir ett vanligt fel här.
+    private suspend fun openSource(type: ServerType, config: ServerConfig): PhoneSource? = when (type) {
+        ServerType.CAMERA -> CameraSource(context).also { it.openOrClose { open(config.frontCamera, config.highQuality) } }
+        ServerType.SOUND -> MicrophoneSource().also { it.openOrClose { open() } }
+        ServerType.SCREEN -> {
+            val consent = screenConsent ?: throw SecurityException("Skärmdelning är inte godkänd")
+            screenConsent = null
+            ScreenSource(context, consent) { stop(ServerType.SCREEN) }.also { it.openOrClose { open() } }
+        }
+        else -> null
+    }
+
+    private suspend fun <T : PhoneSource> T.openOrClose(open: suspend T.() -> Unit) = try {
+        open()
+    } catch (e: Exception) {
+        close()
+        throw e
+    }
+
+    private suspend fun close(type: ServerType, keepSource: Boolean = false) {
+        instances.remove(type)?.stop()
+        if (!keepSource) sources.remove(type)?.close()
     }
 
     private fun set(type: ServerType, new: ServerState) = state.update { it + (type to new) }
@@ -131,6 +179,7 @@ class ServerManager(private val context: Context, private val settings: Settings
     private fun explain(e: Exception) = when (e) {
         is PortInUseException -> "Port ${e.port} används redan av något annat. Välj en annan port under Inställningar."
         is NoCameraException -> "Telefonen har ingen kamera som går att använda."
+        is TimeoutCancellationException -> "Android lät inte appen använda kameran, mikrofonen eller skärmen. Öppna appen och försök igen."
         is SecurityException -> "Appen saknar tillåtelse. Kontrollera appens behörigheter i telefonens inställningar."
         is IOException -> "Mappen går inte att nå. Välj den igen under Inställningar."
         else -> "Servern kunde inte starta. ${e.message.orEmpty()}".trim()
