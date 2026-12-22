@@ -144,7 +144,7 @@ private fun Link(target: PublicTarget, method: PublicMethod, publish: (PublicMet
                 )
             }
             is PublicState.Failed -> {
-                Text("Det gick inte att ansluta", style = MaterialTheme.typography.titleLarge)
+                Text(if (state.fingerprint != null) "Är det här din server?" else "Det gick inte att ansluta", style = MaterialTheme.typography.titleLarge)
                 Text(state.message, style = MaterialTheme.typography.bodyMedium)
                 state.fingerprint?.let { print ->
                     SelectionContainer { Text(print, style = MaterialTheme.typography.bodySmall) }

@@ -76,6 +76,10 @@ class SshTunnel(private val target: SshTarget, private val localPort: Int, priva
             // En anslutning går inte att avbryta halvvägs, så kontrollera om någon ångrat sig under tiden.
             if (closed) return
             session.setPortForwardingR("*", target.remotePort, "127.0.0.1", localPort)
+            // JSch väcker tråden med ett avbrott när svaret kommer, ibland först efter att den gått vidare.
+            // Då hade nästa läsning brutit tunneln, så ta hand om avbrottet här.
+            runCatching { Thread.sleep(200) }
+            Thread.interrupted()
             // Tjänsterna skriver ut adressen i terminalen.
             val shell = session.openChannel("shell") as ChannelShell
             shell.setPty(false)

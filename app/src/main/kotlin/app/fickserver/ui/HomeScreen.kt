@@ -76,7 +76,10 @@ fun HomeScreen(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item(key = "huvud", span = { GridItemSpan(maxLineSpan) }) { Header(running, address, onHelp) }
+        item(key = "huvud", span = { GridItemSpan(maxLineSpan) }) {
+            val loading = programsOn.count { programStates[it.id] is ProgramState.Installing }
+            Header(running - loading, loading > 0, address, onHelp)
+        }
         items(on, key = { it.id }, span = { GridItemSpan(minOf(2, maxLineSpan)) }) { type ->
             val starting = states.getValue(type) is ServerState.Starting
             LitTile(
@@ -130,14 +133,14 @@ fun HomeScreen(
 }
 
 @Composable
-private fun Header(running: Int, address: String?, onHelp: () -> Unit) = Column {
+private fun Header(running: Int, loading: Boolean, address: String?, onHelp: () -> Unit) = Column {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Text("Fickserver", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleMedium)
         RoundButton(R.drawable.ic_help, "Hjälp", onHelp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Text(
         when (running) {
-            0 -> "Vad ska telefonen göra?"
+            0 -> if (loading) "Hämtar ett program" else "Vad ska telefonen göra?"
             1 -> "En server är igång"
             else -> "$running servrar är igång"
         },
@@ -150,6 +153,7 @@ private fun Header(running: Int, address: String?, onHelp: () -> Unit) = Column 
         Text(
             when {
                 address == null -> "Anslut till wifi, eller slå på telefonens surfzon, så att andra kan nå den."
+                running == 0 && loading -> "Du kan stänga appen under tiden."
                 running == 0 -> "Uppkopplad. Tryck på en knapp för att starta."
                 else -> "Alla på samma wifi kan ansluta."
             },

@@ -1,0 +1,56 @@
+name: Bygg
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bygg-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bygg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Installera Android 37.2
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" > /dev/null
+      - name: Testa, granska och bygg
+        run: ./gradlew testDebugUnitTest lintRelease assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fickserver
+          path: app/build/outputs/apk/release/app-release.apk
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: rapporter
+          path: app/build/reports
+
+  utgava:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: bygg
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Fickserver
+      - name: Skapa utgåvan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv app-release.apk "Fickserver-$GITHUB_REF_NAME.apk"
+          gh release create "$GITHUB_REF_NAME" "Fickserver-$GITHUB_REF_NAME.apk" --repo "$GITHUB_REPOSITORY" --title "Fickserver $GITHUB_REF_NAME" --generate-notes

@@ -124,7 +124,7 @@ class PublicAccess(private val settings: Settings) {
 
     /** Fel som inte går över av sig själva. Null betyder att det är värt att försöka igen. */
     private fun explain(e: IOException) = when (e) {
-        is UnknownServerException -> PublicState.Failed("Kontrollera att det här är din servers nyckel innan du godkänner den.", e.fingerprint)
+        is UnknownServerException -> PublicState.Failed("Jämför nyckeln med den som servern visar när du kör ssh-keygen -lf på dess publika nyckel.", e.fingerprint)
         is ChangedServerException -> PublicState.Failed(
             "Servern har en annan nyckel än väntat. Någon kan försöka läsa trafiken, så anslutningen avbröts.",
         )

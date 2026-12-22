@@ -74,7 +74,7 @@ fun shownAddress(program: Program, address: String?) = when {
     else -> "${program.scheme}://$address:${program.port}"
 }
 
-fun accessText(program: Program) = if (program.password == null && !program.web) "Programmets egen inloggning gäller" else accessText(program.password)
+fun accessText(program: Program) = if (program.password == null && (!program.web || program.mayBeOpen)) "Programmets egen inloggning gäller" else accessText(program.password)
 
 private fun describe(state: ProgramState?, summary: String) = when (state) {
     is ProgramState.Installing -> state.step
@@ -260,18 +260,21 @@ fun ProgramScreen(
                 PublicTarget(
                     running, program.publicBy, public, program.password, addresses.tailscale,
                     PublicMethod.entries.filter { program.web || !it.webOnly }, { "${program.scheme}://$it:${program.port}" },
-                    if (!program.web && program.password == null) "Appen kan inte lägga någon kod på det här programmet. Alla som får adressen kan försöka ansluta."
-                    else accessNote(false, program.password),
+                    when {
+                        program.password != null || program.web && !program.mayBeOpen -> accessNote(false, program.password)
+                        program.web -> "Ingen kod används, bara programmets egna konton. Skapa ditt innan du öppnar det, annars kan någon annan hinna före."
+                        else -> "Appen kan inte lägga någon kod på det här programmet. Alla som får adressen kan försöka ansluta."
+                    },
                 ),
                 { manager.publish(id, it) }, { manager.retryPublish(id) },
             )
             Section("Inställningar") {
-                val locked = program.publicBy != null
+                val locked = program.publicBy != null && !program.mayBeOpen
                 if (program.web) {
                     SwitchRow(
-                        "Kräv kod", if (locked) "Behövs så länge programmet nås från internet" else if (program.password == null) "Alla på nätverket släpps in" else "Bara den som har koden släpps in",
+                        "Kräv kod", if (locked) "Behövs så länge programmet nås från internet" else if (program.password == null) (if (program.mayBeOpen) "Bara programmets egna konton skyddar" else "Alla på nätverket släpps in") else "Bara den som har koden släpps in",
                         program.password != null, enabled = !locked,
-                    ) { on -> manager.configure(id) { it.copy(password = if (on) Settings.newCode() else null) } }
+                    ) { on -> manager.configure(id) { it.copy(password = if (!on) null else if (it.publicBy == null) Settings.newCode() else Settings.newStrongCode()) } }
                     RowDivider()
                 }
                 if (program.password != null) {

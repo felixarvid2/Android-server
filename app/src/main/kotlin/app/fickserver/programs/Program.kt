@@ -30,6 +30,9 @@ data class Program(
 ) {
     val scheme get() = if (web) "http" else recipes.firstOrNull { it.id == recipe }?.scheme ?: "tcp"
 
+    /** Sant om det är rimligt att låta programmet stå utan appens kod på internet. */
+    val mayBeOpen get() = recipes.firstOrNull { it.id == recipe }?.hasAccounts == true
+
     /** Program utan webbsida öppnar sin port själva. */
     val listensOn get() = if (web) innerPort else port
 
@@ -52,6 +55,8 @@ class Recipe(
     val web: Boolean = true,
     val scheme: String = "http",
     val login: String? = null,
+    /** Har egna konton, så att appens kod går att stänga av även mot internet. */
+    val hasAccounts: Boolean = false,
     val command: List<String> = emptyList(),
     val env: Map<String, String> = emptyMap(),
     val data: List<String> = emptyList(),
@@ -87,10 +92,11 @@ val recipes = listOf(
     ),
     Recipe(
         "gitea", "Gitea", "Ditt eget GitHub",
-        "Spara kod med versionshistorik på telefonen. Första gången väljer du inställningar och skapar ett konto. Välj SQLite3 som databas.",
+        "Spara kod med versionshistorik på telefonen. Första gången skapar du ett konto längst ner på sidan. Låt databasen stå på SQLite3.",
         listOf("Säkerhetskopiera projekt från datorn med git push", "Läsa kod, ärenden och ändringar i webbläsaren", "Dela privata projekt med andra i hushållet"),
         "gitea/gitea:1.24-rootless", 70, 3000, 9003,
-        login = "Gitea har egna konton utöver koden.",
+        login = "Stäng av Kräv kod under Inställningar när du har skapat ditt konto. Git kan bara skicka en inloggning, och det ska vara den till Gitea.",
+        hasAccounts = true,
         env = mapOf("GITEA__server__HTTP_ADDR" to "127.0.0.1", "GITEA__server__DISABLE_SSH" to "true"),
         data = listOf("/var/lib/gitea", "/etc/gitea"),
     ),
@@ -99,7 +105,8 @@ val recipes = listOf(
         "En snabb anteckningsbok i webbläsaren med taggar och sökning. Den som först öppnar sidan skapar ägarkontot.",
         listOf("Skriva ner idéer från alla dina enheter", "Söka bland gamla anteckningar", "Skriva med Markdown och bilder"),
         "neosmemo/memos:stable", 30, 5230, 9004,
-        login = "Memos har egna konton utöver koden.",
+        login = "Stäng av Kräv kod under Inställningar när du har skapat ditt konto, om du vill använda en app för Memos.",
+        hasAccounts = true,
         env = mapOf("MEMOS_ADDR" to "127.0.0.1"),
         data = listOf("/var/opt/memos"),
     ),

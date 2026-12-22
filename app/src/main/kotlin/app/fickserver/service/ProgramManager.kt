@@ -274,7 +274,7 @@ class ProgramManager(private val context: Context, private val settings: Setting
     }
 
     fun publish(id: String, method: PublicMethod?) = configure(id) {
-        val weak = it.password != null && !Settings.isStrong(it.password) || it.password == null && it.web
+        val weak = it.password != null && !Settings.isStrong(it.password) || it.password == null && it.web && !it.mayBeOpen
         it.copy(publicBy = method, password = if (method != null && weak) Settings.newStrongCode() else it.password)
     }
 
@@ -401,7 +401,9 @@ class ProgramManager(private val context: Context, private val settings: Setting
 
     // --- Processer ---
 
+    /** Android har ingen öppen väg till processens nummer, men det står i dess beskrivning. */
     private fun pidOf(process: Process): Int? = Regex("""pid=(\d+)""").find(process.toString())?.groupValues?.get(1)?.toInt()
+        ?: runCatching { process.javaClass.getDeclaredField("pid").apply { isAccessible = true }.getInt(process) }.getOrNull()
 
     /** Ber processerna sluta, väntar lite så att de hinner spara, och tvingar sedan de som är kvar. */
     private fun killTrees(roots: Set<Int>) {

@@ -25,6 +25,7 @@ import java.util.zip.GZIPInputStream
 data class ImageName(val registry: String, val path: String, val reference: String) {
     companion object {
         private val valid = Regex("[a-z0-9]+(?:(?:[./]|_{1,2}|-+)[a-z0-9]+)*")
+        private val validRegistry = Regex("[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?")
         private val validReference = Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|sha256:[0-9a-f]{64}")
 
         /** Null om det inte är ett giltigt namn. */
@@ -36,7 +37,7 @@ data class ImageName(val registry: String, val path: String, val reference: Stri
             val beforeDigest = rest.substringBefore('@')
             val path = beforeDigest.substringBefore(':')
             val reference = if ('@' in rest) rest.substringAfter('@') else beforeDigest.substringAfter(':', "latest")
-            if (!valid.matches(path) || !validReference.matches(reference)) return null
+            if (!valid.matches(path) || !validReference.matches(reference) || hasRegistry && !validRegistry.matches(first)) return null
             val hub = !hasRegistry || first == "docker.io"
             return ImageName(
                 if (hub) "registry-1.docker.io" else first,

@@ -40,6 +40,8 @@ private val questions = listOf(
         "på allt utom webbplatser och omröstningar. Dela bara det som behövs och koppla bort när du är klar.",
     "Är trafiken krypterad?" to "På det egna nätverket och genom routern är den inte det. En snabb länk är krypterad mellan besökaren " +
         "och tunneltjänsten, men tjänsten själv kan se innehållet. Med Tailscale är det krypterat hela vägen.",
+    "Går det att köra Docker?" to "Docker-avbilder går att köra på alla telefoner, under Avancerat på startsidan. " +
+        "Riktig Docker kräver särskilt stöd i telefonen. Sidan Riktig Docker visar om din har det.",
     "Den andra enheten hittar inte adressen" to "Kontrollera att båda är på samma wifi och att den andra enheten inte använder mobildata. " +
         "Gästnätverk stoppar ofta enheter från att prata med varandra. Prova då telefonens egen surfzon.",
     "Adressen har ändrats" to "Routern delar ut adresser och kan byta dem ibland. I routerns inställningar går det oftast att " +
@@ -80,6 +82,11 @@ fun HelpScreen(insets: PaddingValues, onBack: () -> Unit) {
                     }
                 }
             }
+            Text(
+                "Docker-programmen körs med PRoot, som är fri programvara under GPL 2.0. Källkoden finns på github.com/termux/proot. " +
+                    "Appen har ingen koppling till Docker, Inc.",
+                Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Text(
                 "Version ${BuildConfig.VERSION_NAME}", Modifier.padding(start = 4.dp, bottom = 24.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

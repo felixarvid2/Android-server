@@ -1,0 +1,90 @@
+# Fickserver
+
+En Android-app som gör telefonen till en server. Välj vad den ska göra, tryck på knappen och skanna QR-koden med den andra enheten.
+
+<p>
+  <img src="docs/hem.png" width="24%" alt="Startsidan med servrar i grupper">
+  <img src="docs/server.png" width="24%" alt="Fildelning igång med adress, kod och QR-kod">
+  <img src="docs/internet.png" width="24%" alt="Fem sätt att nå servern från internet">
+  <img src="docs/docker.png" width="24%" alt="Listan med Docker-program">
+</p>
+
+## Servrar
+
+| | |
+|---|---|
+| **Filer och bilder** | Fildelning, Bilder och film, Nätverksenhet (WebDAV), FTP |
+| **Kamera, ljud och skärm** | Kamera, Ljudvakt, Skärmdelning |
+| **Tillsammans** | Webbplats, Chatt, Anslagstavla, Omröstning |
+| **Smarta hem och egna program** | Telefonstatus, MQTT, JSON-databas, Webhook |
+| **Avancerat** | Docker-program och en guide till riktig Docker |
+
+Flera kan vara igång samtidigt. Det som kan visa något privat har en kod från början.
+
+## Nå telefonen från internet
+
+Varje server har fem sätt att välja mellan, och en knapp som kopplar bort den igen.
+
+| Sätt | Passar när | Tänk på |
+|---|---|---|
+| Snabb länk (localhost.run) | Du vill ha en adress direkt, även på mobilnätet | Tjänsten kan se trafiken, och adressen byts ibland |
+| Reservlänk (Serveo) | Den snabba länken krånglar | Kopplas ner var tionde minut och visar en varningssida först |
+| Öppna i routern (UPnP) | Du är på eget wifi med egen publik adress | Trafiken är inte krypterad |
+| Egen server (SSH) | Du har en server på internet | Kräver `GatewayPorts yes` i `sshd_config` |
+| Privat med Tailscale | Bara dina egna enheter ska nå telefonen | Tailscale-appen måste finnas på båda sidor |
+
+De två länktjänsterna skickar bara vidare webbtrafik. MQTT går genom routern eller en egen server, och FTP bara genom Tailscale.
+När en server öppnas mot internet byts en kort kod mot en lång. Webbplatser och omröstningar kan vara helt öppna.
+
+## Docker-program
+
+Appen hämtar avbilder från Docker Hub och andra register och kör dem med [PRoot](https://proot-me.github.io/). Telefonen behöver inte vara rotad.
+
+- **Färdiga program:** Linux-terminal, Node-RED, Gitea, Memos, ntfy, Redis och SSH. Varje program har en sida som förklarar vad man kan göra med det.
+- **Egna avbilder:** skriv ett namn, eller klistra in ett `docker run`-kommando från en guide.
+- **Uppdatera:** avbilden byts ut, och program som sparar i en volym behåller sina data.
+
+Det här är inte Docker. Ett program är **inte instängt**, utan kommer åt allt som appen kommer åt. Kör bara avbilder du litar på.
+Compose, egna nätverk och åtkomst till enheter fungerar inte. Sidan Riktig Docker i appen visar om telefonen klarar det på riktigt.
+
+## Installera
+
+Hämta `Fickserver` från den senaste körningen under fliken Actions, eller APK-filen från en utgåva. Öppna filen på telefonen och tillåt installation från okänd källa. Appen kräver Android 8 eller senare och finns bara på svenska.
+
+En del telefoner stänger appar i bakgrunden. Under Hjälp i appen finns en genväg som stänger av batterisparläget.
+
+## Bygga själv
+
+Kräver JDK 21 och Android SDK med plattform 37.2.
+
+```sh
+./gradlew testDebugUnitTest lintRelease assembleRelease
+```
+
+APK-filen hamnar i `app/build/outputs/apk/release/`. Testet mot Docker Hub körs bara när `FICKSERVER_ONLINE=1` är satt.
+
+| Mapp | Innehåll |
+|---|---|
+| `engine` | Servrarna, i ren Kotlin utan Android så att de går att testa med riktiga anslutningar |
+| `net` | SSH-tunnlar och portöppning i routern |
+| `programs` | Hämtning och uppackning av avbilder, kodlåset och starten med PRoot |
+| `service` | Förgrundstjänsten, kamera, mikrofon, skärm och allt annat som rör Android |
+| `ui` | Gränssnittet i Compose |
+
+### Signering
+
+`app/sideload.keystore` är en öppen testnyckel med lösenordet `android`. Den ligger i arkivet för att en ny version ska gå att installera över en gammal. Alla kan signera med den, så byt nyckel innan appen sprids till andra.
+
+### Google Play
+
+Google Play begränsar appar som hämtar körbar kod. Räkna med att Docker-programmen kan behöva tas bort ur en version som ska dit.
+
+## Säkerhet
+
+- Trafiken på det egna nätverket är okrypterad `http`, precis som hos de flesta prylar i hemmet. Använd Tailscale eller en länk om andra kan lyssna.
+- Fem felaktiga koder ger en minuts paus. Via internetlänk är gränsen trettio, eftersom alla besökare då delar adress.
+- Nycklarna till länktjänsterna är inbyggda i appen, så en falsk server avvisas. Nyckeln till en egen server godkänner du första gången.
+
+## Licenser
+
+Se [licenses](licenses/README.md). PRoot är fri programvara under GPL 2.0.

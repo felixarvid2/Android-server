@@ -5,7 +5,9 @@
 -dontwarn com.typesafe.config.**
 -keep class org.slf4j.nop.** { *; }
 
-# JSch hittar sina algoritmer genom klassnamn i text.
+# JSch hittar sina algoritmer genom klassnamn i text, och flera av dem syns bara inom paketet.
+# Därför måste allt ligga kvar där det är. Annars fungerar ingen SSH-tunnel i den krympta appen.
+-keep,allowshrinking class com.jcraft.jsch.** { *; }
 -keep class com.jcraft.jsch.jce.** { *; }
 -keep class com.jcraft.jsch.bc.XDH { *; }
 -keep class com.jcraft.jsch.bc.SignatureEd25519 { *; }

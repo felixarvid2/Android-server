@@ -105,6 +105,7 @@ class Guest(val home: File, private val nativeLibs: File, private val shared: Fi
             env["HOME"] = userHome
             env["TERM"] = "xterm-256color"
             env["LANG"] = "C.UTF-8"
+            env.putAll(gitEnv)
             env.putAll(image.env)
             program.env.forEach { (key, value) -> env[key] = program.fill(value) }
             env["PROOT_LOADER"] = File(nativeLibs, "libproot-loader.so").path
@@ -126,6 +127,8 @@ class Guest(val home: File, private val nativeLibs: File, private val shared: Fi
         val etc = resolveInRoot(root.toPath(), "etc").toFile().apply { mkdirs() }
         write(File(etc, "resolv.conf"), dns.joinToString("") { "nameserver $it\n" })
         write(File(etc, "hosts"), "127.0.0.1 localhost\n::1 localhost\n")
+        // Samma inställning som i [gitEnv], för den som loggar in med SSH och får en ny miljö.
+        File(etc, "gitconfig").let { if (!it.exists()) write(it, "[core]\n\tcreateObject = rename\n") }
     }
 
     private fun write(file: File, text: String) {
@@ -172,6 +175,12 @@ class Guest(val home: File, private val nativeLibs: File, private val shared: Fi
     }
 
     companion object {
+        /**
+         * Android tillåter inte hårda länkar, så proot gör symboliska av dem. Git länkar nya objekt från en
+         * mapp som sedan tas bort, och då försvinner innehållet. Med rename flyttas filerna i stället.
+         */
+        private val gitEnv = mapOf("GIT_CONFIG_COUNT" to "1", "GIT_CONFIG_KEY_0" to "core.createObject", "GIT_CONFIG_VALUE_0" to "rename")
+
         /** proot -p lägger på 2000 på portar som annars kräver rot. */
         fun realPort(port: Int) = if (port < 1024) port + 2000 else port
     }

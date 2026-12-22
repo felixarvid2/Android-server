@@ -333,6 +333,9 @@ class ProgramsTest {
         assertEquals("/hem", process.environment()["HOME"])
         assertEquals("9000", process.environment()["P"])
         assertEquals("1", process.environment()["A"])
+        // Utan den här tappar git nya objekt, eftersom proot gör om hårda länkar.
+        assertEquals("rename", process.environment()["GIT_CONFIG_VALUE_0"])
+        assertTrue("createObject = rename" in File(home, "r/etc/gitconfig").readText())
         assertEquals(2080, Guest.realPort(80))
         assertEquals(8080, Guest.realPort(8080))
     }
