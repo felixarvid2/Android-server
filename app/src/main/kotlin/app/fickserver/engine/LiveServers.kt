@@ -42,22 +42,22 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
-// ---------- Kamera ----------
+// ---------- Kamera och skärm ----------
 
-internal fun Route.cameraRoutes(env: ServerEnv) {
-    val camera = checkNotNull(env.camera) { "Servern saknar kamera" }
-    get("/") { call.respondPage("camera.html") }
+internal fun Route.videoRoutes(env: ServerEnv, title: String) {
+    val camera = checkNotNull(env.live) { "Servern saknar bildkälla" }
+    get("/") { call.respondPage("camera.html", mapOf("title" to title, "server" to env.type.id)) }
 
     get("/bild.jpg") {
         val frame = withTimeoutOrNull(8_000) { camera.frames.first() }
-            ?: return@get call.respondText("Kameran svarar inte", status = HttpStatusCode.ServiceUnavailable)
+            ?: return@get call.respondText("Ingen bild just nu", status = HttpStatusCode.ServiceUnavailable)
         call.response.header(HttpHeaders.CacheControl, "no-store")
         call.respondBytes(frame, ContentType.Image.JPEG)
     }
 
     // MJPEG: en oändlig följd av bilder. Fungerar i alla webbläsare och i program som VLC.
     get("/strom") {
-        env.log.add(call.client, "tittar på kameran")
+        env.log.add(call.client, "började titta")
         call.response.header(HttpHeaders.CacheControl, "no-store")
         call.respondBytesWriter(ContentType.parse("multipart/x-mixed-replace; boundary=bild")) {
             camera.frames.conflate().collect { frame ->
@@ -110,12 +110,15 @@ internal fun Route.chatRoutes(env: ServerEnv) {
     get("/") { call.respondPage("chat.html") }
     webSocket("/ws") {
         // Webbläsare tillåter websocket från främmande sidor, så avsändaren måste kontrolleras här.
-        val origin = call.request.header(HttpHeaders.Origin)
-        if (origin != null && origin.substringAfter("://") != call.request.header(HttpHeaders.Host)) {
-            return@webSocket close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Fel adress"))
-        }
+        if (call.fromOtherSite()) return@webSocket close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Fel adress"))
         chat(env, room)
     }
+}
+
+/** Tunneltjänster kan byta ut Host. En webbsida kan inte sätta X-Forwarded-Host, så den går också att lita på här. */
+internal fun ApplicationCall.fromOtherSite(): Boolean {
+    val origin = request.header(HttpHeaders.Origin)?.substringAfter("://") ?: return false
+    return origin != request.header(HttpHeaders.Host) && origin != request.header(HttpHeaders.XForwardedHost)
 }
 
 private suspend fun DefaultWebSocketServerSession.chat(env: ServerEnv, room: ChatRoom) {

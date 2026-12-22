@@ -70,8 +70,12 @@ dependencies {
     implementation(libs.ktor.server.partial.content)
     implementation(libs.ktor.server.auto.head)
     implementation(libs.zxing)
+    implementation(libs.jsch)
+    implementation(libs.bouncycastle)
     runtimeOnly(libs.slf4j.nop)
 
     testImplementation(libs.junit)
     testImplementation(libs.commons.net)
+    testImplementation(libs.sshd)
+    testImplementation(libs.paho)
 }

@@ -43,6 +43,8 @@ const size = n => {
 const fail = text => { $("error").textContent = text; $("error").hidden = !text; };
 
 async function load() {
+  // Den som redan är inloggad och öppnar QR-länken igen har koden kvar i adressen.
+  if (location.hash.startsWith("#kod=")) history.replaceState(null, "", "/");
   path = decodeURIComponent(location.hash.slice(1));
   let data;
   try {

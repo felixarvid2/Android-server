@@ -24,5 +24,14 @@ button { min-height: 56px; border-radius: 28px; background: #12201c; color: #fff
     <button>Fortsätt</button>
   </form>
 </main>
+<script>
+// QR-koden lägger koden efter #. Den delen skickas aldrig över nätet av webbläsaren, bara i formuläret här.
+const code = location.hash.match(/^#kod=(.+)$/);
+if (code && !document.querySelector(".error").textContent) {
+  history.replaceState(null, "", location.pathname + location.search);
+  document.querySelector("[name=kod]").value = decodeURIComponent(code[1]);
+  document.querySelector("form").submit();
+}
+</script>
 </body>
 </html>

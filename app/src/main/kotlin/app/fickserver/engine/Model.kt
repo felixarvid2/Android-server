@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 
 enum class ServerType(val id: String, val defaultPort: Int, val scheme: String = "http") {
@@ -15,10 +16,25 @@ enum class ServerType(val id: String, val defaultPort: Int, val scheme: String =
     CAMERA("kamera", 8083),
     CHAT("chatt", 8084),
     FTP("ftp", 2121, "ftp"),
-    API("api", 8085);
+    API("api", 8085),
+    NOTES("anslag", 8086),
+    POLL("rost", 8087),
+    SOUND("ljud", 8088),
+    SCREEN("skarm", 8089),
+    STATUS("status", 8090),
+    WEBDAV("webdav", 8091),
+    WEBHOOK("webhook", 8092),
+    MQTT("mqtt", 1883, "mqtt");
 
-    val usesFolder get() = this == FILES || this == WEBSITE || this == MEDIA || this == FTP
-    val canReceiveFiles get() = this == FILES || this == FTP
+    val isWeb get() = scheme == "http"
+    val usesFolder get() = this in setOf(FILES, WEBSITE, MEDIA, FTP, WEBDAV)
+    val canReceiveFiles get() = this in setOf(FILES, FTP, WEBDAV)
+
+    /** Servrar som bara går att starta medan appen syns, för att Android kräver det. */
+    val needsScreen get() = this == CAMERA || this == SOUND || this == SCREEN
+
+    /** Gjorda för att visas för vem som helst. Alla andra måste ha kod innan de når internet. */
+    val mayBeOpen get() = this == WEBSITE || this == POLL
 
     companion object {
         fun byId(id: String?) = entries.firstOrNull { it.id == id }
@@ -39,7 +55,11 @@ data class ServerConfig(
     val frontCamera: Boolean = false,
     val highQuality: Boolean = false,
     val autoStart: Boolean = false,
+    /** Hur servern nås från internet just nu, eller null om den bara finns på det egna nätverket. */
+    val publicBy: PublicMethod? = null,
 )
+
+enum class PublicMethod { LOCALHOST_RUN, SERVEO, ROUTER, OWN_SERVER }
 
 data class LogLine(val time: Long, val client: String, val text: String)
 
@@ -59,8 +79,8 @@ class ActivityLog {
     }
 }
 
-/** JPEG-bilder från kameran. Källan behöver bara koda bilder medan någon lyssnar. */
-interface FrameSource {
+/** Bilder (JPEG) eller ljud (PCM) direkt från telefonen. Källan behöver bara arbeta medan någon lyssnar. */
+interface LiveSource {
     val frames: SharedFlow<ByteArray>
 }
 
@@ -74,8 +94,10 @@ class ServerEnv(
     val storage: Storage? = null,
     /** Appens privata mapp, för servrar som sparar egna data. */
     val dataDir: File? = null,
-    val camera: FrameSource? = null,
+    val live: LiveSource? = null,
     val thumbnail: (path: String) -> ByteArray? = { null },
+    /** Mätvärden om telefonen, som namn och JSON-värde. */
+    val status: () -> Map<String, JsonPrimitive> = { emptyMap() },
 )
 
 interface RunningServer {
@@ -88,8 +110,16 @@ fun startServer(env: ServerEnv): RunningServer = when (env.type) {
     ServerType.FILES -> startHttp(env) { filesRoutes(env) }
     ServerType.WEBSITE -> startHttp(env) { websiteRoutes(env) }
     ServerType.MEDIA -> startHttp(env) { mediaRoutes(env) }
-    ServerType.CAMERA -> startHttp(env) { cameraRoutes(env) }
+    ServerType.CAMERA -> startHttp(env) { videoRoutes(env, "Kamera") }
+    ServerType.SCREEN -> startHttp(env) { videoRoutes(env, "Skärm") }
+    ServerType.SOUND -> startHttp(env) { soundRoutes(env) }
+    ServerType.NOTES -> startHttp(env) { notesRoutes(env) }
+    ServerType.POLL -> startHttp(env) { pollRoutes(env) }
+    ServerType.STATUS -> startHttp(env) { statusRoutes(env) }
+    ServerType.WEBDAV -> startHttp(env) { webdavRoutes(env) }
+    ServerType.WEBHOOK -> startHttp(env, isOpen = ::isHook) { webhookRoutes(env) }
     ServerType.CHAT -> startHttp(env) { chatRoutes(env) }
     ServerType.API -> startHttp(env) { apiRoutes(env) }
     ServerType.FTP -> FtpServer(env).also { it.start() }
+    ServerType.MQTT -> MqttBroker(env).also { it.start() }
 }

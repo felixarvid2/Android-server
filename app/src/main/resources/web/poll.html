@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{title}}</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/_fickserver/style.css">
+<style>
+main { max-width: 640px; }
+header.bar > div { max-width: 640px; padding: 40px 16px 28px; }
+h1 { font-size: 2.2rem; }
+#options { display: grid; gap: 10px; }
+#options button { position: relative; min-height: 64px; padding: 10px 20px; justify-content: space-between; gap: 16px; border-radius: 20px; background: var(--surface); color: var(--ink); overflow: hidden; white-space: normal; text-align: left; }
+#options i { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--lit) 40%, transparent); transition: width .4s; }
+#options span { position: relative; overflow-wrap: anywhere; }
+#options [aria-pressed=true] { box-shadow: inset 0 0 0 3px var(--lit); }
+</style>
+</head>
+<body data-server="rost">
+<header class="bar"><div><h1>{{title}}</h1></div></header>
+<main>
+  <p id="error" class="notice error" role="alert" hidden></p>
+  <div id="options"></div>
+  <p id="total" class="soft" role="status"></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
+const send = (method, url, body) => fetch(url, { method, body, headers: { "X-Fickserver": "1" } });
+const fail = text => { $("error").textContent = text; $("error").hidden = !text; };
+const gone = "Telefonen svarar inte. Kontrollera att servern är igång.";
+async function load() {
+  try {
+    const answer = await send("GET", "/api/poll");
+    if (answer.status === 401) return location.reload();
+    const poll = await answer.json();
+    const total = poll.votes.reduce((a, b) => a + b, 0);
+    const list = $("options");
+    if (list.children.length !== poll.options.length) list.replaceChildren(...poll.options.map((name, i) =>
+      el("button", { onclick: () => vote(i) }, el("i"), el("span", { textContent: name }), el("span"))));
+    poll.options.forEach((name, i) => {
+      const [bar, , count] = list.children[i].children;
+      list.children[i].setAttribute("aria-pressed", poll.mine === i);
+      // Resultatet visas först när man röstat, så att ingen påverkas av de andra.
+      const seen = poll.mine !== null;
+      bar.style.width = seen && total ? poll.votes[i] / total * 100 + "%" : 0;
+      count.textContent = seen ? poll.votes[i] : "";
+    });
+    $("total").textContent = poll.mine === null ? "Tryck på ett svar. Resultatet visas när du har röstat."
+      : (total === 1 ? "1 röst" : total + " röster") + ". Du kan ändra dig genom att trycka på ett annat svar.";
+    fail("");
+  } catch { fail(gone); }
+}
+async function vote(i) {
+  try {
+    const answer = await send("POST", "/api/vote?option=" + i);
+    if (!answer.ok) return fail(await answer.text());
+    load();
+  } catch { fail(gone); }
+}
+load(); setInterval(() => { if (!document.hidden) load(); }, 2000);
+</script>
+</body>
+</html>

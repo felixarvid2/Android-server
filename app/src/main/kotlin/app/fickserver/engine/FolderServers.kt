@@ -135,7 +135,7 @@ private suspend fun change(call: ApplicationCall, problem: String, block: () -> 
     }
 }
 
-/** Tar emot en fil direkt till lagringen. Returnerar en felbeskrivning, eller null om allt gick bra. */
+/** Tar emot en ny fil under ett ledigt namn. Returnerar en felbeskrivning, eller null om allt gick bra. */
 private suspend fun receiveFile(
     call: ApplicationCall,
     storage: Storage,
@@ -144,7 +144,13 @@ private suspend fun receiveFile(
     done: (String) -> Unit,
 ): String? = withContext(Dispatchers.IO) {
     val name = storage.freeName(folder, wanted)
-    val path = childPath(folder, name)
+    if (!saveBody(call, storage, childPath(folder, name))) return@withContext "Filen kunde inte sparas. Är telefonens lagring full?"
+    done(name)
+    null
+}
+
+/** Skriver anropets innehåll direkt till en fil. Returnerar false om det inte gick, och lämnar då ingen halv fil. */
+internal suspend fun saveBody(call: ApplicationCall, storage: Storage, path: String): Boolean {
     val expected = call.request.contentLength()
     val body = call.receiveChannel()
     var complete = false
@@ -159,17 +165,13 @@ private suspend fun receiveFile(
                 received += n
             }
         }
-        if (expected != null && received != expected) return@withContext "Uppladdningen avbröts"
-        complete = true
-        done(name)
-        null
+        complete = expected == null || received == expected
     } catch (e: IOException) {
         if (e is BadPathException) throw e
-        "Filen kunde inte sparas. Är telefonens lagring full?"
     } finally {
-        // Lämna aldrig kvar halva filer.
         if (!complete) withContext(NonCancellable) { runCatching { storage.delete(path) } }
     }
+    return complete
 }
 
 private fun addToZip(zip: ZipOutputStream, storage: Storage, path: String, prefix: String) {

@@ -16,7 +16,7 @@ import androidx.camera.lifecycle.awaitInstance
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
-import app.fickserver.engine.FrameSource
+import app.fickserver.engine.LiveSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -25,7 +25,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
 /** Läser kameran så länge servern är igång, även när appen ligger i bakgrunden. */
-class CameraSource(private val context: Context) : FrameSource, LifecycleOwner {
+class CameraSource(private val context: Context) : LiveSource, LifecycleOwner {
     override val lifecycle = LifecycleRegistry(this)
     override val frames = MutableSharedFlow<ByteArray>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 

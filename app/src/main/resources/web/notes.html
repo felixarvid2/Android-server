@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Anslagstavla</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/_fickserver/style.css">
+<style>
+form { display: grid; gap: 10px; margin-bottom: 24px; }
+form button { justify-self: end; }
+#notes { columns: 260px; column-gap: 12px; }
+.note { break-inside: avoid; margin-bottom: 12px; padding: 16px; border-radius: 6px 18px 18px 18px; background: var(--surface); }
+.note p { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note footer { display: flex; align-items: center; gap: 6px; color: var(--soft); font-size: .85rem; }
+.note footer span { flex: 1; }
+.note footer button { min-height: 40px; padding: 0 10px; background: none; color: var(--soft); font-size: .9rem; }
+</style>
+</head>
+<body data-server="anslag">
+<header class="bar"><div><h1>Anslagstavla</h1></div></header>
+<main>
+  <form id="form"><textarea id="text" maxlength="20000" placeholder="Skriv en lapp eller klistra in en länk" aria-label="Ny lapp" required></textarea><button>Sätt upp</button></form>
+  <p id="error" class="notice error" role="alert" hidden></p>
+  <div id="notes"></div>
+  <div class="empty" id="empty" hidden><p><b>Tavlan är tom</b></p><p class="soft">Det du sätter upp här syns för alla som öppnar adressen.</p></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
+const send = (method, url, body) => fetch(url, { method, body, headers: { "X-Fickserver": "1" } });
+const fail = text => { $("error").textContent = text; $("error").hidden = !text; };
+const gone = "Telefonen svarar inte. Kontrollera att servern är igång.";
+let shown = "";
+// Gör adresser i texten klickbara, men låter allt annat vara vanlig text.
+const linked = text => text.split(/(https?:\/\/[^\s<>"]+)/).map(part =>
+  /^https?:\/\//.test(part) ? el("a", { href: part, textContent: part, target: "_blank", rel: "noopener noreferrer" }) : part);
+async function copy(text, button) {
+  // Webbläsare tillåter bara clipboard-API:t på krypterade sidor, så det gamla sättet behövs på wifi.
+  const area = el("textarea", { value: text }); document.body.append(area); area.select();
+  const ok = document.execCommand("copy"); area.remove();
+  button.textContent = ok ? "Kopierat" : "Gick inte"; setTimeout(() => { button.textContent = "Kopiera"; }, 1500);
+}
+async function load() {
+  try {
+    const answer = await send("GET", "/api/notes");
+    if (answer.status === 401) return location.reload();
+    const body = await answer.text();
+    fail("");
+    if (body === shown) return;
+    shown = body;
+    const notes = JSON.parse(body);
+    $("empty").hidden = notes.length > 0;
+    $("notes").replaceChildren(...notes.map(note => {
+      const copyButton = el("button", { textContent: "Kopiera", onclick: () => copy(note.text, copyButton) });
+      return el("article", { className: "note" }, el("p", {}, ...linked(note.text)), el("footer", {},
+        el("span", { textContent: new Date(note.time).toLocaleString("sv", { dateStyle: "short", timeStyle: "short" }) }), copyButton,
+        el("button", { textContent: "Ta bort", onclick: async () => { if (confirm("Ta bort lappen?")) { await send("DELETE", "/api/notes/" + note.id); load(); } } })));
+    }));
+  } catch { fail(gone); }
+}
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const answer = await send("POST", "/api/notes", $("text").value);
+    if (!answer.ok) return fail(await answer.text());
+    $("text").value = "";
+    load();
+  } catch { fail(gone); }
+};
+load(); setInterval(() => { if (!document.hidden) load(); }, 3000);
+</script>
+</body>
+</html>

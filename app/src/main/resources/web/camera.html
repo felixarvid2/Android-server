@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="sv">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kamera</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{title}}</title>
 <link rel="icon" href="data:,"><link rel="stylesheet" href="/_fickserver/style.css">
 <style>
 body { min-height: 100vh; display: flex; flex-direction: column; }
@@ -10,13 +10,13 @@ body { min-height: 100vh; display: flex; flex-direction: column; }
 #status { padding: 20px; text-align: center; }
 </style>
 </head>
-<body data-server="kamera">
+<body data-server="{{server}}">
 <header class="bar"><div>
-  <h1>Kamera</h1>
+  <h1>{{title}}</h1>
   <button id="full" class="quiet">Helskärm</button>
-  <a class="button" href="/bild.jpg" download="kamera.jpg">Spara bild</a>
+  <a class="button" href="/bild.jpg" download="bild.jpg">Spara bild</a>
 </div></header>
-<div id="view"><p id="status" role="status">Startar kameran</p><img id="live" alt="Livebild från telefonens kamera"></div>
+<div id="view"><p id="status" role="status">Väntar på bild</p><img id="live" alt="Livebild från telefonen"></div>
 <script>
 const live = document.getElementById("live"), status = document.getElementById("status"), view = document.getElementById("view");
 const connect = () => { live.src = "/strom?" + Date.now(); };

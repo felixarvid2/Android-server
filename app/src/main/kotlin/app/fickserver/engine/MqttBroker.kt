@@ -1,0 +1,262 @@
+package app.fickserver.engine
+
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.EOFException
+import java.io.IOException
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import kotlin.concurrent.thread
+
+private const val MAX_PACKET = 1024 * 1024
+private const val MAX_CLIENTS = 100
+
+/**
+ * En MQTT 3.1.1-server för smarta hem. Klarar QoS 0 och 1, sparade meddelanden, jokertecken och
+ * testamenten. Prenumerationer med QoS 2 får QoS 1, vilket standarden tillåter.
+ */
+internal class MqttBroker(private val env: ServerEnv) : RunningServer {
+    private class Retained(val payload: ByteArray, val qos: Int)
+
+    private val guard = LoginGuard()
+    private val sockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val clients = ConcurrentHashMap<String, Client>()
+    private val retained = ConcurrentHashMap<String, Retained>()
+    private lateinit var listener: ServerSocket
+
+    fun start() {
+        requireFreePort(env.config.port)
+        listener = ServerSocket(env.config.port)
+        thread(name = "mqtt", isDaemon = true) {
+            while (!listener.isClosed) {
+                val socket = try {
+                    listener.accept()
+                } catch (_: IOException) {
+                    break
+                }
+                if (sockets.size >= MAX_CLIENTS) {
+                    socket.close()
+                    continue
+                }
+                sockets += socket
+                thread(name = "mqtt-klient", isDaemon = true) {
+                    try {
+                        socket.use { Client(it).run() }
+                    } catch (_: IOException) {
+                        // Klienten försvann.
+                    } finally {
+                        sockets -= socket
+                    }
+                }
+            }
+        }
+    }
+
+    override fun stop() {
+        listener.close()
+        sockets.forEach { runCatching { it.close() } }
+    }
+
+    private fun publish(topic: String, payload: ByteArray, qos: Int, retain: Boolean) {
+        if (retain) {
+            if (payload.isEmpty()) retained.remove(topic)
+            else if (retained.containsKey(topic) || retained.size < 5_000) retained[topic] = Retained(payload, qos)
+        }
+        clients.values.forEach { it.deliver(topic, payload, qos) }
+    }
+
+    private inner class Client(private val socket: Socket) {
+        private val address = socket.inetAddress.hostAddress.orEmpty()
+        private val input = DataInputStream(socket.getInputStream().buffered())
+        private val outbox = LinkedBlockingQueue<ByteArray>(2_000)
+        private val subscriptions = ConcurrentHashMap<String, Int>()
+        private var id = ""
+        private var packetId = 0
+        private var will: (() -> Unit)? = null
+
+        fun run() {
+            socket.soTimeout = 10_000
+            val first = readPacket() ?: return
+            if (first.type != 1 || !connect(Reader(first.body))) return
+            val writer = thread(name = "mqtt-skickar", isDaemon = true) {
+                try {
+                    while (true) socket.getOutputStream().write(outbox.take())
+                } catch (_: IOException) {
+                    socket.close()
+                } catch (_: InterruptedException) {
+                    // Klienten är klar.
+                }
+            }
+            try {
+                while (true) {
+                    val packet = readPacket() ?: break
+                    if (!handle(packet)) break
+                }
+            } finally {
+                clients.remove(id, this)
+                writer.interrupt()
+                will?.invoke()
+            }
+        }
+
+        private fun connect(body: Reader): Boolean {
+            val protocol = body.text()
+            val level = body.byte()
+            val flags = body.byte()
+            val keepAlive = body.short()
+            if (protocol != "MQTT" || level != 4) return refuse(1)
+            id = body.text().ifEmpty { "klient-${System.nanoTime()}" }
+            if (flags and 4 != 0) {
+                val topic = body.text()
+                val payload = body.binary()
+                will = { publish(topic, payload, (flags shr 3) and 3, flags and 32 != 0) }
+            }
+            if (flags and 128 != 0) body.text()
+            val given = if (flags and 64 != 0) body.binary().decodeToString() else ""
+            val password = env.config.password?.takeIf { it.isNotEmpty() }
+            if (password != null) {
+                if (guard.blocked(address) || !sameSecret(given, password)) {
+                    will = null
+                    guard.failed(address)
+                    env.log.add(address, "skrev fel kod")
+                    return refuse(4)
+                }
+                guard.succeeded(address)
+            }
+            socket.soTimeout = if (keepAlive == 0) 0 else keepAlive * 1_500
+            env.log.add(address, "anslöt som $id")
+            socket.getOutputStream().write(byteArrayOf(0x20, 2, 0, 0))
+            // Samma id två gånger betyder att klienten kommit tillbaka. Då gäller den nya anslutningen.
+            clients.put(id, this)?.socket?.close()
+            return true
+        }
+
+        private fun refuse(code: Int): Boolean {
+            socket.getOutputStream().write(byteArrayOf(0x20, 2, 0, code.toByte()))
+            return false
+        }
+
+        private fun handle(packet: Packet): Boolean {
+            val body = Reader(packet.body)
+            when (packet.type) {
+                3 -> {
+                    val qos = (packet.flags shr 1) and 3
+                    val topic = body.text()
+                    if (topic.isEmpty() || '#' in topic || '+' in topic) return false
+                    val packetId = if (qos > 0) body.short() else 0
+                    publish(topic, body.rest(), minOf(qos, 1), packet.flags and 1 != 0)
+                    if (qos == 1) enqueue(ack(0x40, packetId))
+                    if (qos == 2) enqueue(ack(0x50, packetId))
+                }
+                4 -> Unit
+                6 -> enqueue(ack(0x70, body.short()))
+                8 -> {
+                    val packetId = body.short()
+                    val granted = ArrayList<Pair<String, Int>>()
+                    while (body.hasMore) granted += body.text() to minOf(body.byte(), 1)
+                    granted.forEach { (filter, qos) -> subscriptions[filter] = qos }
+                    enqueue(packet(0x90, short(packetId) + granted.map { it.second.toByte() }.toByteArray()))
+                    granted.forEach { (filter, qos) ->
+                        retained.forEach { (topic, saved) ->
+                            if (matches(filter, topic)) send(topic, saved.payload, minOf(qos, saved.qos), retain = true)
+                        }
+                    }
+                }
+                10 -> {
+                    val packetId = body.short()
+                    while (body.hasMore) subscriptions.remove(body.text())
+                    enqueue(ack(0xB0, packetId))
+                }
+                12 -> enqueue(byteArrayOf(0xD0.toByte(), 0))
+                14 -> {
+                    will = null
+                    return false
+                }
+                else -> return false
+            }
+            return true
+        }
+
+        fun deliver(topic: String, payload: ByteArray, qos: Int) {
+            val wanted = subscriptions.filterKeys { matches(it, topic) }.values.maxOrNull() ?: return
+            send(topic, payload, minOf(qos, wanted), retain = false)
+        }
+
+        private fun send(topic: String, payload: ByteArray, qos: Int, retain: Boolean) {
+            val head = 0x30 or (qos shl 1) or (if (retain) 1 else 0)
+            val name = topic.toByteArray()
+            enqueue(packet(head, short(name.size) + name + (if (qos > 0) short(nextPacketId()) else ByteArray(0)) + payload))
+        }
+
+        @Synchronized
+        private fun nextPacketId(): Int {
+            packetId = packetId % 0xFFFF + 1
+            return packetId
+        }
+
+        /** En klient som inte hinner ta emot kopplas bort, så att den inte fyller minnet. */
+        private fun enqueue(bytes: ByteArray) {
+            if (!outbox.offer(bytes)) socket.close()
+        }
+
+        private fun readPacket(): Packet? {
+            val head = input.read()
+            if (head < 0) return null
+            var length = 0
+            var shift = 0
+            do {
+                if (shift > 21) throw IOException("Ogiltig längd")
+                val byte = input.readUnsignedByte()
+                length = length or ((byte and 127) shl shift)
+                shift += 7
+            } while (byte and 128 != 0)
+            if (length > MAX_PACKET) throw IOException("För stort meddelande")
+            return Packet(head shr 4, head and 15, ByteArray(length).also(input::readFully))
+        }
+    }
+
+    private class Packet(val type: Int, val flags: Int, val body: ByteArray)
+
+    private class Reader(private val bytes: ByteArray) {
+        private var at = 0
+        val hasMore get() = at < bytes.size
+        fun byte(): Int = if (hasMore) bytes[at++].toInt() and 255 else throw EOFException()
+        fun short() = (byte() shl 8) or byte()
+        fun binary(): ByteArray = take(short())
+        fun text() = binary().decodeToString()
+        fun rest() = take(bytes.size - at)
+        private fun take(count: Int): ByteArray {
+            if (at + count > bytes.size) throw EOFException()
+            return bytes.copyOfRange(at, at + count).also { at += count }
+        }
+    }
+}
+
+private fun short(value: Int) = byteArrayOf((value shr 8).toByte(), value.toByte())
+private fun ack(head: Int, packetId: Int) = packet(head, short(packetId))
+
+private fun packet(head: Int, body: ByteArray): ByteArray = ByteArrayOutputStream(body.size + 5).apply {
+    write(head)
+    var left = body.size
+    do {
+        val byte = left % 128
+        left /= 128
+        write(if (left > 0) byte or 128 else byte)
+    } while (left > 0)
+    write(body)
+}.toByteArray()
+
+/** Jämför ett ämne med ett filter där + står för en nivå och # för resten. */
+internal fun matches(filter: String, topic: String): Boolean {
+    // Ämnen som börjar med $ är interna och ska inte fångas av breda filter.
+    if (topic.startsWith("$") && !filter.startsWith("$")) return false
+    val wanted = filter.split('/')
+    val levels = topic.split('/')
+    for ((i, part) in wanted.withIndex()) {
+        if (part == "#") return true
+        if (i >= levels.size || part != "+" && part != levels[i]) return false
+    }
+    return wanted.size == levels.size
+}

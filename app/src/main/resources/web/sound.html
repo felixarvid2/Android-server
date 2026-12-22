@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Ljudvakt</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/_fickserver/style.css">
+<style>
+body { min-height: 100vh; display: flex; flex-direction: column; }
+main { flex: 1; display: grid; place-content: center; justify-items: center; gap: 28px; text-align: center; }
+#level { width: 220px; height: 220px; border-radius: 50%; display: grid; place-items: center; background: radial-gradient(circle, var(--lit) var(--size, 34%), color-mix(in srgb, var(--lit) 22%, transparent) calc(var(--size, 34%) + 1%)); }
+#toggle { min-height: 60px; padding: 0 36px; border-radius: 30px; font-size: 1.15rem; }
+p { margin: 0; }
+</style>
+</head>
+<body data-server="ljud">
+<header class="bar"><div><h1>Ljudvakt</h1></div></header>
+<main>
+  <div id="level" aria-hidden="true"></div>
+  <button id="toggle">Lyssna</button>
+  <p id="status" class="soft" role="status">Hör vad som händer där telefonen står.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
+const RATE = 16000;
+let socket, audio, playAt = 0, listening = false;
+function start() {
+  listening = true;
+  $("toggle").textContent = "Sluta lyssna";
+  $("status").textContent = "Ansluter";
+  // Ljudet måste startas av ett tryck, annars tystar webbläsaren det.
+  audio ??= new AudioContext();
+  audio.resume();
+  connect();
+}
+function connect() {
+  playAt = 0;
+  socket = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  socket.binaryType = "arraybuffer";
+  socket.onopen = () => { $("status").textContent = "Du lyssnar nu."; };
+  socket.onmessage = e => play(new Int16Array(e.data));
+  socket.onclose = () => { if (listening) { $("status").textContent = "Tappade anslutningen. Försöker igen."; setTimeout(() => listening && connect(), 2000); } };
+}
+function play(samples) {
+  const buffer = audio.createBuffer(1, samples.length, RATE), channel = buffer.getChannelData(0);
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) { channel[i] = samples[i] / 32768; sum += channel[i] ** 2; }
+  const loud = Math.min(1, Math.sqrt(Math.sqrt(sum / samples.length)) * 1.6);
+  $("level").style.setProperty("--size", 20 + loud * 50 + "%");
+  // Håll en liten buffert mot ryck, men hoppa ikapp om fördröjningen växer.
+  if (playAt < audio.currentTime + .05 || playAt > audio.currentTime + 1) playAt = audio.currentTime + .2;
+  const source = audio.createBufferSource();
+  source.buffer = buffer; source.connect(audio.destination); source.start(playAt);
+  playAt += buffer.duration;
+}
+function stop() {
+  listening = false;
+  socket?.close(); audio.suspend();
+  $("toggle").textContent = "Lyssna"; $("status").textContent = "Pausat."; $("level").style.removeProperty("--size");
+}
+$("toggle").onclick = () => listening ? stop() : start();
+</script>
+</body>
+</html>

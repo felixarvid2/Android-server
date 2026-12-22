@@ -47,6 +47,8 @@ let path = "", items = [], current = 0;
 const full = item => path ? path + "/" + item.name : item.name;
 
 async function load() {
+  // Den som redan är inloggad och öppnar QR-länken igen har koden kvar i adressen.
+  if (location.hash.startsWith("#kod=")) history.replaceState(null, "", "/");
   path = decodeURIComponent(location.hash.slice(1));
   let data;
   try {

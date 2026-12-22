@@ -68,7 +68,12 @@ internal fun requireFreePort(port: Int) {
     }
 }
 
-internal fun startHttp(env: ServerEnv, routes: Route.() -> Unit): RunningServer {
+internal fun startHttp(
+    env: ServerEnv,
+    /** Anrop som släpps in utan kod. */
+    isOpen: (ApplicationCall) -> Boolean = { false },
+    routes: Route.() -> Unit,
+): RunningServer {
     requireFreePort(env.config.port)
     val auth = Auth(env)
     val engine = embeddedServer(CIO, port = env.config.port, host = "0.0.0.0") {
@@ -83,7 +88,9 @@ internal fun startHttp(env: ServerEnv, routes: Route.() -> Unit): RunningServer 
             env.log.seen(call.client)
             call.response.header("X-Content-Type-Options", "nosniff")
             call.response.header("Referrer-Policy", "same-origin")
-            val open = call.request.path().startsWith("$INTERNAL/") || call.request.httpMethod == HttpMethod.Options
+            val asset = call.request.path().startsWith("$INTERNAL/")
+            // Webbläsare frågar om lov med OPTIONS utan att skicka med koden. Svaret avslöjar inget.
+            val open = asset || call.request.httpMethod == HttpMethod.Options || isOpen(call)
             if (!open && !auth.check(call)) finish()
         }
         intercept(ApplicationCallPipeline.Call) {
@@ -113,7 +120,19 @@ internal fun startHttp(env: ServerEnv, routes: Route.() -> Unit): RunningServer 
 
 private val publicAssets = setOf("style.css", "font-400.woff2", "font-700.woff2")
 
-internal val ApplicationCall.client: String get() = request.origin.remoteAddress
+/** Den som faktiskt anslöt. Går inte att förfalska, så spärrar ska bygga på den här. */
+internal val ApplicationCall.peer: String get() = request.origin.remoteAddress
+
+/**
+ * Avsändaren som den visas i händelselistan. Besök via en internetlänk ser ut att komma från telefonen
+ * själv, och då står den riktiga adressen i en rubrik som tunneltjänsten lägger till.
+ */
+internal val ApplicationCall.client: String get() {
+    val forwarded = request.header(HttpHeaders.XForwardedFor)?.substringBefore(',')?.trim()?.take(45)
+    return if (forwarded != null && peer in loopback) "Internet $forwarded" else peer
+}
+
+private val loopback = setOf("127.0.0.1", "0:0:0:0:0:0:0:1", "::1")
 
 internal fun contentTypeOf(name: String): ContentType {
     val type = when (name.substringAfterLast('.', "").lowercase()) {
@@ -213,11 +232,14 @@ internal class LoginGuard(private val now: () -> Long = System::currentTimeMilli
 
     private val tries = HashMap<String, Tries>()
 
+    // Alla som kommer via en internetlänk delar adress. De får fler försök, och har alltid en längre kod.
+    private fun limit(client: String) = if (client in loopback) 30 else 5
+
     @Synchronized
     fun blocked(client: String): Boolean {
         val t = tries[client] ?: return false
         if (now() - t.since > 60_000) tries.remove(client)
-        return client in tries && t.count >= 5
+        return client in tries && t.count >= limit(client)
     }
 
     @Synchronized
@@ -235,7 +257,7 @@ internal class LoginGuard(private val now: () -> Long = System::currentTimeMilli
 
 internal fun sameSecret(a: String, b: String) = MessageDigest.isEqual(a.toByteArray(), b.toByteArray())
 
-/** Inloggning med kod: kaka för webbläsare, Basic eller Bearer för program, och ?kod= för QR-koden. */
+/** Inloggning med kod: kaka för webbläsare, Basic, Bearer eller ?kod= för program. */
 internal class Auth(private val env: ServerEnv) {
     private val password = env.config.password?.takeIf { it.isNotEmpty() }
     private val guard = LoginGuard()
@@ -251,7 +273,7 @@ internal class Auth(private val env: ServerEnv) {
     suspend fun check(call: ApplicationCall): Boolean {
         if (password == null || token == null) return true
         call.request.cookies[cookieName]?.let { if (sameSecret(it, token)) return true }
-        val client = call.client
+        val client = call.peer
         val given = credentials(call)
         if (given != null && !guard.blocked(client)) {
             if (sameSecret(given, password)) {
@@ -261,7 +283,7 @@ internal class Auth(private val env: ServerEnv) {
                 call.respondRedirect(call.request.path())
                 return false
             }
-            failed(client)
+            failed(call)
         }
         val wantsPage = call.request.httpMethod == HttpMethod.Get && call.request.accept()?.contains("text/html") == true
         if (wantsPage) {
@@ -279,26 +301,26 @@ internal class Auth(private val env: ServerEnv) {
         val form = call.receiveParameters()
         // Bara adresser på den här servern, annars kan en länk skicka vidare till en främmande sida.
         val next = form["next"].orEmpty().takeIf { it.startsWith("/") && !it.startsWith("//") && '\\' !in it } ?: "/"
-        val client = call.client
+        val client = call.peer
         when {
             password == null -> call.respondRedirect(next)
             guard.blocked(client) -> loginPage(call, wrongCode(client), next)
             sameSecret(form["kod"].orEmpty().trim(), password) -> {
                 guard.succeeded(client)
                 giveCookie(call)
-                env.log.add(client, "loggade in")
+                env.log.add(call.client, "loggade in")
                 call.respondRedirect(next)
             }
             else -> {
-                failed(client)
+                failed(call)
                 loginPage(call, wrongCode(client), next)
             }
         }
     }
 
-    private fun failed(client: String) {
-        guard.failed(client)
-        env.log.add(client, "skrev fel kod")
+    private fun failed(call: ApplicationCall) {
+        guard.failed(call.peer)
+        env.log.add(call.client, "skrev fel kod")
     }
 
     private fun wrongCode(client: String) =

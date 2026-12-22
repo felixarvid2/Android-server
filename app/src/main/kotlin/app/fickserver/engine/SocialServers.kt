@@ -1,0 +1,208 @@
+package app.fickserver.engine
+
+import io.ktor.http.ContentType
+import io.ktor.http.Cookie
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.httpMethod
+import io.ktor.server.request.path
+import io.ktor.server.request.receiveChannel
+import io.ktor.server.request.uri
+import io.ktor.server.response.header
+import io.ktor.server.response.respondBytesWriter
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.route
+import io.ktor.server.websocket.webSocket
+import io.ktor.utils.io.readBuffer
+import io.ktor.utils.io.writeFully
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.withContext
+import kotlinx.io.readByteArray
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.UUID
+
+private suspend fun ApplicationCall.bodyText(max: Long): String = receiveChannel().readBuffer(max).readByteArray().decodeToString()
+
+// ---------- Anslagstavla ----------
+
+private const val NOTES = "anslag"
+
+internal fun Route.notesRoutes(env: ServerEnv) {
+    val store = JsonStore(env.dataDir?.let { File(it, "anslag.json") })
+    get("/") { call.respondPage("notes.html") }
+    get("/api/notes") { call.respondJson(JsonArray(store.all(NOTES).asReversed()).toString()) }
+    post("/api/notes") {
+        if (call.rejectForeign()) return@post
+        val text = call.bodyText(20_000).trim()
+        if (text.isEmpty()) return@post call.respondText("Lappen är tom", status = HttpStatusCode.BadRequest)
+        if (store.all(NOTES).size >= 500) return@post call.respondText("Tavlan är full. Ta bort något först.", status = HttpStatusCode.InsufficientStorage)
+        val note = JsonObject(mapOf("text" to JsonPrimitive(text), "time" to JsonPrimitive(System.currentTimeMillis())))
+        val saved = withContext(Dispatchers.IO) { store.put(NOTES, null, note) }
+        env.log.add(call.client, "satte upp en lapp")
+        call.respondJson(saved.toString())
+    }
+    delete("/api/notes/{id}") {
+        if (call.rejectForeign()) return@delete
+        withContext(Dispatchers.IO) { store.remove(NOTES, call.parameters["id"]!!) }
+        call.respondJson("{}")
+    }
+}
+
+// ---------- Omröstning ----------
+
+@Serializable
+private class PollView(val question: String, val options: List<String>, val votes: List<Int>, val mine: Int?)
+
+/** Rösterna hör ihop med frågan. Ändras frågan eller alternativen börjar räkningen om. */
+internal class Poll(question: String, options: String, private val store: JsonStore) {
+    val question = question.ifBlank { "Vad ska vi äta?" }
+    val options = options.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(20)
+        .ifEmpty { listOf("Pizza", "Tacos", "Sushi") }
+    private val key = JsonPrimitive((listOf(this.question) + this.options).joinToString("\n"))
+
+    private fun current() = store.all("roster").filter { it["fraga"] == key }
+
+    fun votes(): List<Int> {
+        val counts = current().groupingBy { it["val"].toString().toInt() }.eachCount()
+        return options.indices.map { counts[it] ?: 0 }
+    }
+
+    fun voteOf(voter: String) = store.get("roster", voter)?.takeIf { it["fraga"] == key }?.get("val")?.toString()?.toInt()
+
+    fun vote(voter: String, option: Int) {
+        store.put("roster", voter, JsonObject(mapOf("fraga" to key, "val" to JsonPrimitive(option))))
+    }
+}
+
+private const val VOTER = "fickserver_rostare"
+
+internal fun Route.pollRoutes(env: ServerEnv) {
+    val poll = Poll(env.config.title, env.config.text, JsonStore(env.dataDir?.let { File(it, "roster.json") }))
+    fun voter(call: ApplicationCall) = call.request.cookies[VOTER]?.takeIf { it.length == 36 }
+
+    get("/") {
+        if (voter(call) == null) call.response.cookies.append(
+            Cookie(VOTER, UUID.randomUUID().toString(), path = "/", httpOnly = true, maxAge = 365 * 24 * 3600, extensions = mapOf("SameSite" to "Lax")),
+        )
+        call.respondPage("poll.html", mapOf("title" to poll.question))
+    }
+    get("/api/poll") {
+        val view = PollView(poll.question, poll.options, poll.votes(), voter(call)?.let(poll::voteOf))
+        call.respondJson(json.encodeToString(PollView.serializer(), view))
+    }
+    post("/api/vote") {
+        if (call.rejectForeign()) return@post
+        val voter = voter(call) ?: return@post call.respondText("Tillåt kakor för att rösta", status = HttpStatusCode.BadRequest)
+        val option = call.request.queryParameters["option"]?.toIntOrNull()?.takeIf { it in poll.options.indices }
+            ?: return@post call.respondText("Alternativet finns inte", status = HttpStatusCode.BadRequest)
+        withContext(Dispatchers.IO) { poll.vote(voter, option) }
+        env.log.add(call.client, "röstade")
+        call.respondJson("{}")
+    }
+}
+
+// ---------- Ljudvakt ----------
+
+/** Ljudet är 16 bitars PCM, en kanal, med den här takten. */
+const val SOUND_RATE = 16_000
+
+/** WAV-huvud med största möjliga längd, för ljud som aldrig tar slut. */
+internal fun endlessWavHeader(): ByteArray = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+    put("RIFF".toByteArray()).putInt(Int.MAX_VALUE).put("WAVEfmt ".toByteArray()).putInt(16)
+    putShort(1).putShort(1).putInt(SOUND_RATE).putInt(SOUND_RATE * 2).putShort(2).putShort(16)
+    put("data".toByteArray()).putInt(Int.MAX_VALUE - 36)
+}.array()
+
+internal fun Route.soundRoutes(env: ServerEnv) {
+    val microphone = checkNotNull(env.live) { "Servern saknar mikrofon" }
+    get("/") { call.respondPage("sound.html") }
+    webSocket("/ws") {
+        if (call.fromOtherSite()) return@webSocket close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Fel adress"))
+        env.log.add(call.client, "började lyssna")
+        microphone.frames.collect { send(Frame.Binary(true, it)) }
+    }
+    // För program som VLC.
+    get("/ljud.wav") {
+        env.log.add(call.client, "började lyssna")
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.respondBytesWriter(ContentType("audio", "wav")) {
+            writeFully(endlessWavHeader())
+            microphone.frames.conflate().collect {
+                writeFully(it)
+                flush()
+            }
+        }
+    }
+}
+
+// ---------- Telefonstatus ----------
+
+internal fun Route.statusRoutes(env: ServerEnv) {
+    get("/") { call.respondPage("status.html") }
+    get("/api/status") {
+        call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
+        call.respondJson(JsonObject(withContext(Dispatchers.IO) { env.status() }).toString())
+    }
+}
+
+// ---------- Webhook-mottagare ----------
+
+@Serializable
+private class Hook(
+    val id: Long, val time: Long, val client: String, val method: String, val url: String,
+    val headers: List<List<String>>, val body: String, val truncated: Boolean,
+)
+
+private const val HOOK_LIST = "/api/anrop"
+private const val MAX_HOOK = 64 * 1024L
+
+/** Den som skickar en webhook kan sällan ange en kod, så allt utom listan med anrop är öppet. */
+internal fun isHook(call: ApplicationCall) = call.request.path() != "/" && call.request.path() != HOOK_LIST
+
+internal fun Route.webhookRoutes(env: ServerEnv) {
+    val hooks = ArrayDeque<Hook>()
+    var nextId = 1L
+    get("/") { call.respondPage("webhook.html") }
+    get(HOOK_LIST) {
+        val copy = synchronized(hooks) { hooks.toList() }
+        call.respondJson(copy.joinToString(",", "[", "]") { json.encodeToString(Hook.serializer(), it) })
+    }
+    delete(HOOK_LIST) {
+        if (call.rejectForeign()) return@delete
+        synchronized(hooks) { hooks.clear() }
+        call.respondJson("{}")
+    }
+    route("/{path...}") {
+        handle {
+            if (!isHook(call)) return@handle call.respondText("Skicka till en egen adress, till exempel /hook", status = HttpStatusCode.MethodNotAllowed)
+            val body = if (call.request.httpMethod == HttpMethod.Get) ByteArray(0) else call.receiveChannel().readBuffer(MAX_HOOK + 1).readByteArray()
+            val text = body.copyOf(minOf(body.size, MAX_HOOK.toInt())).decodeToString()
+            val headers = call.request.headers.entries().flatMap { (name, values) -> values.map { listOf(name, it) } }
+            synchronized(hooks) {
+                hooks.addFirst(
+                    Hook(nextId++, System.currentTimeMillis(), call.client, call.request.httpMethod.value, call.request.uri, headers, text, body.size > MAX_HOOK),
+                )
+                // Mottagaren är öppen för alla, så minnet måste ha ett tak.
+                while (hooks.size > 100 || hooks.sumOf { it.body.length } > 2_000_000) hooks.removeLast()
+            }
+            env.log.add(call.client, "skickade ${call.request.httpMethod.value} ${call.request.path().take(60)}")
+            call.respondText("OK")
+        }
+    }
+}

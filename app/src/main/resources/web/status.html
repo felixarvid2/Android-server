@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Telefonstatus</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/_fickserver/style.css">
+<style>
+dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 45%), 1fr)); gap: 12px; margin: 0; }
+dl div { padding: 16px 18px; border-radius: 18px; background: var(--surface); }
+dt { color: var(--soft); font-size: .95rem; }
+dd { margin: 2px 0 0; font-size: 1.6rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
+</style>
+</head>
+<body data-server="status">
+<header class="bar"><div><h1>Telefonstatus</h1></div></header>
+<main>
+  <p id="error" class="notice error" role="alert" hidden></p>
+  <dl id="values"></dl>
+  <h2>För smarta hem</h2>
+  <p>Samma värden finns som JSON på <a href="/api/status">/api/status</a>. Har servern en kod skickar du den i rubriken Authorization: Bearer.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
+const send = (method, url, body) => fetch(url, { method, body, headers: { "X-Fickserver": "1" } });
+const fail = text => { $("error").textContent = text; $("error").hidden = !text; };
+const gone = "Telefonen svarar inte. Kontrollera att servern är igång.";
+const number = (n, unit = "", digits = 0) => n.toLocaleString("sv", { maximumFractionDigits: digits }) + (unit && " " + unit);
+const time = s => s < 3600 ? number(Math.floor(s / 60), "min") : s < 172800 ? number(Math.floor(s / 3600), "tim") : number(Math.floor(s / 86400), "dygn");
+const known = {
+  batteri: ["Batteri", n => number(n, "%")], laddar: ["Laddar", b => b ? "Ja" : "Nej"], temperatur: ["Batteriets temperatur", n => number(n, "°C", 1)],
+  ledig_lagring: ["Ledig lagring", n => number(n / 1e9, "GB", 1)], total_lagring: ["Total lagring", n => number(n / 1e9, "GB")],
+  ledigt_minne: ["Ledigt minne", n => number(n / 1e9, "GB", 1)], drifttid: ["Igång sedan omstart", time],
+  modell: ["Modell", String], android: ["Android", String],
+};
+async function load() {
+  try {
+    const answer = await send("GET", "/api/status");
+    if (answer.status === 401) return location.reload();
+    const data = await answer.json();
+    $("values").replaceChildren(...Object.entries(data).filter(([key]) => known[key]).map(([key, value]) =>
+      el("div", {}, el("dt", { textContent: known[key][0] }), el("dd", { textContent: known[key][1](value) }))));
+    fail("");
+  } catch { fail(gone); }
+}
+load(); setInterval(() => { if (!document.hidden) load(); }, 5000);
+</script>
+</body>
+</html>

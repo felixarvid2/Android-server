@@ -35,7 +35,7 @@ class ServersTest {
 
     @After fun stop() { running?.stop() }
 
-    private fun start(type: ServerType, camera: FrameSource? = null, config: (ServerConfig) -> ServerConfig = { it }): File {
+    private fun start(type: ServerType, camera: LiveSource? = null, config: (ServerConfig) -> ServerConfig = { it }): File {
         port = ServerSocket(0).use { it.localPort }
         val root = File(temp.root, "delat")
         running = startServer(
@@ -158,7 +158,7 @@ class ServersTest {
         val evil = request("POST", "$INTERNAL/login", "kod=123456&next=//ond.se", "Content-Type", "application/x-www-form-urlencoded")
         assertEquals("/", evil.header("Location"))
 
-        repeat(5) { request("GET", "/fil/a.txt", null, "Authorization", "Bearer fel") }
+        repeat(30) { request("GET", "/fil/a.txt", null, "Authorization", "Bearer fel") }
         assertEquals(401, request("GET", "/fil/a.txt", null, "Authorization", "Bearer 123456").statusCode())
         assertEquals("den som redan loggat in påverkas inte", 200, request("GET", "/fil/a.txt", null, "Cookie", cookie).statusCode())
     }
@@ -202,7 +202,7 @@ class ServersTest {
 
     @Test fun cameraStreamsFrames() {
         val frames = MutableSharedFlow<ByteArray>(replay = 1).apply { tryEmit("JPEG1".toByteArray()) }
-        start(ServerType.CAMERA, object : FrameSource { override val frames = frames })
+        start(ServerType.CAMERA, object : LiveSource { override val frames = frames })
         assertEquals("JPEG1", request("GET", "/bild.jpg").body())
         val stream = URI("http://127.0.0.1:$port/strom").toURL().openConnection() as HttpURLConnection
         stream.readTimeout = 5_000
@@ -324,5 +324,142 @@ class ServersTest {
         running!!.stop()
         running = startServer(ServerEnv(ServerType.CHAT, ServerConfig(port), log, "x"))
         assertEquals(200, request("GET", "/").statusCode())
+    }
+
+    @Test fun notesAreSharedAndSaved() {
+        start(ServerType.NOTES)
+        assertEquals(403, request("POST", "/api/notes", "hej").statusCode())
+        request("POST", "/api/notes", "första", APP_HEADER, "1")
+        request("POST", "/api/notes", "<b>andra</b>", APP_HEADER, "1")
+        val list = request("GET", "/api/notes").body()
+        assertTrue(list, list.indexOf("andra") < list.indexOf("första"))
+        request("DELETE", "/api/notes/1", null, APP_HEADER, "1")
+        assertFalse("första" in request("GET", "/api/notes").body())
+        assertEquals(400, request("POST", "/api/notes", "  ", APP_HEADER, "1").statusCode())
+    }
+
+    @Test fun pollCountsOneVotePerVisitor() {
+        start(ServerType.POLL) { it.copy(title = "Kaffe <eller> te?", text = "Kaffe\n\nTe\nTe") }
+        val page = request("GET", "/")
+        assertTrue("Kaffe &lt;eller&gt; te?" in page.body())
+        val anna = page.header("Set-Cookie").substringBefore(';')
+        val bo = request("GET", "/").header("Set-Cookie").substringBefore(';')
+        assertEquals(400, request("POST", "/api/vote?option=0", null, APP_HEADER, "1").statusCode())
+        assertEquals(400, request("POST", "/api/vote?option=2", null, APP_HEADER, "1", "Cookie", anna).statusCode())
+        request("POST", "/api/vote?option=0", null, APP_HEADER, "1", "Cookie", anna)
+        request("POST", "/api/vote?option=1", null, APP_HEADER, "1", "Cookie", anna)
+        request("POST", "/api/vote?option=1", null, APP_HEADER, "1", "Cookie", bo)
+        val result = request("GET", "/api/poll", null, "Cookie", anna).body()
+        assertTrue(result, "\"votes\":[0,2],\"mine\":1" in result)
+        val changed = Poll("Ny fråga", "Kaffe\nTe", JsonStore(File(temp.root, "roster.json")))
+        assertEquals(listOf(0, 0), changed.votes())
+    }
+
+    @Test fun soundIsStreamedToBrowsersAndPlayers() {
+        val frames = MutableSharedFlow<ByteArray>(replay = 1).apply { tryEmit(ByteArray(640) { 7 }) }
+        start(ServerType.SOUND, object : LiveSource { override val frames = frames })
+        val stream = URI("http://127.0.0.1:$port/ljud.wav").toURL().openStream()
+        val head = ByteArray(44).also { java.io.DataInputStream(stream).readFully(it) }
+        assertEquals("RIFF", String(head, 0, 4))
+        assertEquals(7, stream.read())
+        stream.close()
+        val got = LinkedBlockingQueue<Int>()
+        http.newWebSocketBuilder().buildAsync(URI("ws://127.0.0.1:$port/ws"), object : WebSocket.Listener {
+            override fun onBinary(webSocket: WebSocket, data: java.nio.ByteBuffer, last: Boolean): CompletionStage<*>? {
+                got += data.remaining()
+                return null
+            }
+        }).get(5, TimeUnit.SECONDS)
+        assertEquals(640, got.poll(5, TimeUnit.SECONDS))
+    }
+
+    @Test fun webhooksAreOpenButTheListIsProtected() {
+        start(ServerType.WEBHOOK) { it.copy(password = "123456") }
+        assertEquals(200, request("POST", "/hook?a=1", """{"ok":true}""", "X-Test", "ja").statusCode())
+        assertEquals(200, request("GET", "/annat").statusCode())
+        assertEquals(401, request("GET", "/api/anrop").statusCode())
+        assertEquals(401, request("DELETE", "/api/anrop", null, APP_HEADER, "1").statusCode())
+        val list = request("GET", "/api/anrop", null, "Authorization", "Bearer 123456").body()
+        assertTrue(list, "/hook?a=1" in list && "X-Test" in list && "{\\\"ok\\\":true}" in list)
+        repeat(130) { request("POST", "/hook", "$it") }
+        val many = request("GET", "/api/anrop", null, "Authorization", "Bearer 123456").body()
+        assertEquals(100, Regex("\"id\":").findAll(many).count())
+    }
+
+    @Test fun webdavSupportsTheWholeFileCycle() {
+        val root = start(ServerType.WEBDAV) { it.copy(password = "123456", allowDelete = true) }
+        val auth = arrayOf("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString("mobil:123456".toByteArray()))
+        fun dav(method: String, path: String, body: String? = null, vararg more: String) = request(method, path, body, *auth, *more)
+        assertEquals(401, request("PROPFIND", "/").statusCode())
+        assertTrue("2" in request("OPTIONS", "/").header("DAV"))
+        assertEquals(201, dav("MKCOL", "/Mina%20filer").statusCode())
+        assertEquals(405, dav("MKCOL", "/Mina%20filer").statusCode())
+        assertEquals(201, dav("PUT", "/Mina%20filer/%C3%A5%20%26%20b.txt", "innehåll").statusCode())
+        assertEquals(204, dav("PUT", "/Mina%20filer/%C3%A5%20%26%20b.txt", "nytt").statusCode())
+        val list = dav("PROPFIND", "/Mina%20filer/", null, "Depth", "1")
+        assertEquals(207, list.statusCode())
+        assertTrue(list.body(), "å &amp; b.txt" in list.body() && "<D:getcontentlength>4<" in list.body())
+        javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(list.body().byteInputStream())
+        assertEquals(1, Regex("<D:response>").findAll(dav("PROPFIND", "/Mina%20filer/", null, "Depth", "0").body()).count())
+        assertTrue(dav("LOCK", "/x.txt", "<lock/>").header("Lock-Token").startsWith("<opaquelocktoken:"))
+        val target = "http://127.0.0.1:$port/kopia"
+        assertEquals(201, dav("COPY", "/Mina%20filer", null, "Destination", target).statusCode())
+        assertEquals("nytt", File(root, "kopia/å & b.txt").readText())
+        assertEquals(412, dav("MOVE", "/Mina%20filer", null, "Destination", target, "Overwrite", "F").statusCode())
+        assertEquals(204, dav("MOVE", "/Mina%20filer", null, "Destination", target).statusCode())
+        assertEquals(listOf("kopia"), root.list()!!.toList())
+        assertEquals(403, dav("MOVE", "/kopia", null, "Destination", "$target/inuti").statusCode())
+        assertTrue(dav("MOVE", "/kopia", null, "Destination", "http://x/%2e%2e/ute").statusCode() in 400..499)
+        assertEquals(204, dav("DELETE", "/kopia").statusCode())
+        assertEquals(404, dav("PROPFIND", "/kopia").statusCode())
+        assertEquals(403, dav("DELETE", "/").statusCode())
+    }
+
+    @Test fun webdavProtectsExistingFilesWhenDeleteIsOff() {
+        val root = start(ServerType.WEBDAV)
+        File(root, "a.txt").writeText("a")
+        File(root, "tom.txt").writeText("")
+        assertEquals(403, request("PUT", "/a.txt", "b").statusCode())
+        assertEquals(403, request("DELETE", "/a.txt").statusCode())
+        assertEquals(403, request("MOVE", "/a.txt", null, "Destination", "/b.txt").statusCode())
+        assertEquals(204, request("PUT", "/tom.txt", "fylld").statusCode())
+        assertEquals("a", File(root, "a.txt").readText())
+    }
+
+    private fun mqtt(id: String, password: String = "123456"): org.eclipse.paho.client.mqttv3.MqttClient {
+        val client = org.eclipse.paho.client.mqttv3.MqttClient("tcp://127.0.0.1:$port", id, org.eclipse.paho.client.mqttv3.persist.MemoryPersistence())
+        client.timeToWait = 5_000
+        client.connect(org.eclipse.paho.client.mqttv3.MqttConnectOptions().apply {
+            userName = "mobil"
+            this.password = password.toCharArray()
+            setWill("status/$id", "borta".toByteArray(), 1, false)
+        })
+        return client
+    }
+
+    @Test fun mqttDeliversRetainsAndSendsWills() {
+        start(ServerType.MQTT) { it.copy(password = "123456") }
+        assertThrows(org.eclipse.paho.client.mqttv3.MqttException::class.java) { mqtt("fel", "fel") }
+        val got = LinkedBlockingQueue<String>()
+        val lamp = mqtt("lampa")
+        val panel = mqtt("panel")
+        for (qos in 0..2) panel.publish("hem/kök/temp", "2$qos".toByteArray(), qos, true)
+        lamp.subscribe("hem/+/temp", 1) { topic, message -> got += "$topic=$message" }
+        assertEquals("hem/kök/temp=22", got.poll(5, TimeUnit.SECONDS))
+        lamp.subscribe("status/#", 0) { topic, message -> got += "$topic=$message" }
+        panel.publish("hem/hall/temp", ByteArray(100_000) { 65 }, 1, false)
+        assertEquals(100_000 + "hem/hall/temp=".length, got.poll(5, TimeUnit.SECONDS)!!.length)
+        // Bryt utan att säga hej då, så att testamentet skickas.
+        panel.disconnectForcibly(0, 1, false)
+        assertEquals("status/panel=borta", got.poll(5, TimeUnit.SECONDS))
+        lamp.disconnect()
+        assertTrue(matches("#", "a/b") && matches("a/#", "a") && matches("+/b", "a/b"))
+        assertFalse(matches("a/+", "a") || matches("a", "a/b") || matches("#", "\$SYS/x"))
+    }
+
+    @Test fun visitorsThroughATunnelAreLoggedWithTheirOwnAddress() {
+        start(ServerType.CHAT)
+        request("GET", "/", null, "X-Forwarded-For", "203.0.113.9, 10.0.0.1")
+        assertEquals(setOf("Internet 203.0.113.9"), log.activity.value.clients)
     }
 }
