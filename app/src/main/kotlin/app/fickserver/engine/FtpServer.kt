@@ -48,6 +48,8 @@ internal class FtpServer(private val env: ServerEnv) : RunningServer {
                         socket.use { FtpSession(env, guard, it).run() }
                     } catch (_: IOException) {
                         // Klienten försvann. Det är vardag på ett trådlöst nät.
+                    } catch (_: RuntimeException) {
+                        // Ett fel som smiter ut ur tråden skulle stänga hela appen.
                     } finally {
                         clients -= socket
                     }
@@ -96,6 +98,9 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
                 } catch (e: IOException) {
                     if (control.isClosed) throw e
                     reply(550, e.message ?: "Det gick inte")
+                } catch (_: RuntimeException) {
+                    // Till exempel när appen har förlorat tillåtelsen till mappen.
+                    reply(550, "Det gick inte")
                 }
             }
         } finally {

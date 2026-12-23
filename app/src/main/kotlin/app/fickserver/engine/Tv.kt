@@ -286,7 +286,8 @@ internal class TvBeacon(private val env: ServerEnv) : RunningServer {
                     answer(packet)
                 } catch (_: SocketTimeoutException) {
                     // Ingen ropade.
-                } catch (_: IOException) {
+                } catch (_: Exception) {
+                    // Nätet försvann, eller så skickade någon skräp. Båda delarna går över.
                     if (open) Thread.sleep(1_000)
                 }
             }

@@ -63,7 +63,13 @@ class Gate(
         server.bind(InetSocketAddress(port))
         threads.execute {
             while (!server.isClosed) {
-                val client = try { server.accept() } catch (_: IOException) { break }
+                val client = try {
+                    server.accept()
+                } catch (_: IOException) {
+                    // Telefonen kan ha slut på filer en kort stund. Det får inte stänga grinden för gott.
+                    if (!server.isClosed) runCatching { Thread.sleep(200) }
+                    continue
+                }
                 if (!room.tryAcquire()) { client.close(); continue }
                 open += client
                 try {
@@ -105,6 +111,10 @@ class Gate(
             }
         } catch (_: IOException) {
             // Besökaren stängde, eller så gjorde programmet det.
+        } catch (_: RejectedExecutionException) {
+            // Grinden stängdes medan anropet var på väg in.
+        } catch (_: RuntimeException) {
+            // Ett konstigt anrop får bara stoppa sig självt. Ett fel som smiter ut ur tråden stänger hela appen.
         } finally {
             finished(client)
         }

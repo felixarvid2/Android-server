@@ -51,6 +51,8 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
                         socket.use { Client(it).run() }
                     } catch (_: IOException) {
                         // Klienten försvann.
+                    } catch (_: RuntimeException) {
+                        // Ett trasigt paket. Ett fel som smiter ut ur tråden skulle stänga hela appen.
                     } finally {
                         sockets -= socket
                     }

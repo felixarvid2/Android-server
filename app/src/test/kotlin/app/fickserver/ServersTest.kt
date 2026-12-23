@@ -365,6 +365,38 @@ class ServersTest {
         assertEquals(listOf("sist", "från webben", "från telefonen"), texts)
     }
 
+    /** På Android stänger ett ohanterat fel i en tråd hela appen, så skräp från nätet får aldrig nå dit. */
+    @Test fun garbageNeverEscapesFromAThread() {
+        val escaped = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> escaped += e }
+        try {
+            val random = java.util.Random(1)
+            val connect = byteArrayOf(0x10, 13, 0, 4, 'M'.code.toByte(), 'Q'.code.toByte(), 'T'.code.toByte(), 'T'.code.toByte(), 4, 2, 0, 60, 0, 1, 'a'.code.toByte())
+            for (type in listOf(ServerType.MQTT, ServerType.FTP, ServerType.FILES)) {
+                start(type)
+                repeat(150) { round ->
+                    val junk = ByteArray(1 + random.nextInt(60)).also(random::nextBytes)
+                    if (round % 2 == 0) junk[0] = (((round / 2) % 15 + 1) shl 4).toByte()
+                    if (junk.size > 1) junk[1] = (junk.size - 2).toByte()
+                    java.net.Socket("127.0.0.1", port).use {
+                        it.soTimeout = 200
+                        if (type == ServerType.MQTT && round % 3 != 0) it.getOutputStream().write(connect)
+                        it.getOutputStream().write(junk)
+                        if (type != ServerType.MQTT) it.getOutputStream().write("\r\n".toByteArray())
+                        it.shutdownOutput()
+                        runCatching { it.getInputStream().read(ByteArray(500)) }
+                    }
+                }
+                stop()
+            }
+            Thread.sleep(300)
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(before)
+        }
+        assertEquals(emptyList<Throwable>(), escaped.toList())
+    }
+
     private fun zipOf(vararg files: Pair<String, String>) = ByteArrayOutputStream().also { out ->
         java.util.zip.ZipOutputStream(out).use { zip -> files.forEach { (name, text) -> zip.putNextEntry(java.util.zip.ZipEntry(name)); zip.write(text.toByteArray()) } }
     }.toByteArray()
