@@ -16,7 +16,13 @@ main, header.bar > div { max-width: 1400px; }
 #viewer::backdrop { background: #0b100e; }
 #stage { position: absolute; inset: 64px 0 72px; display: grid; place-items: center; }
 #stage > * { max-width: 100%; max-height: 100%; object-fit: contain; }
+#stage p { padding: 0 24px; text-align: center; }
 #stage audio { width: min(560px, 92vw); }
+.song { display: grid; gap: 24px; justify-items: center; }
+.cover { width: min(320px, 70vw, 50vh); aspect-ratio: 1; object-fit: cover; border-radius: 24px; }
+.mark { position: relative; overflow: hidden; }
+.mark img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; }
+.mark.covered img { opacity: 1; }
 #viewer .top, #viewer .bottom { position: absolute; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
 #viewer .top { top: 0; } #viewer .bottom { bottom: 0; justify-content: center; }
 #caption { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -71,14 +77,23 @@ async function load() {
   items = [...pictures, ...sounds];
   $("folders").replaceChildren(...data.items.filter(i => i.dir).map(i =>
     el("button", { textContent: i.name, onclick: () => { location.hash = encodeURIComponent(full(i)); } })));
-  $("sound").replaceChildren(...sounds.map(i => el("li", {}, el("button", { className: "open", onclick: () => show(items.indexOf(i)) },
-    el("span", { className: "mark", textContent: i.name.split(".").pop().slice(0, 4) }), el("span", { className: "name", textContent: i.name })))));
+  $("sound").replaceChildren(...sounds.map((i, at) => {
+    // Omslaget läggs över filtypen om det finns något.
+    const mark = el("span", { className: "mark", textContent: i.name.split(".").pop().slice(0, 4) }), cover = art(i);
+    cover.loading = "lazy";
+    cover.onload = () => mark.classList.add("covered");
+    cover.onerror = () => cover.remove();
+    mark.append(cover);
+    return el("li", {}, el("button", { className: "open", onclick: () => show(pictures.length + at) }, mark, el("span", { className: "name", textContent: i.name })));
+  }));
   $("sound").hidden = !sounds.length;
   rest = pictures.map((item, i) => [item, i]);
   $("grid").replaceChildren();
   grow();
   $("empty").hidden = data.items.length > 0;
 }
+
+const art = item => el("img", { alt: "", src: url("/tumme/", full(item)) + "?v=" + item.modified });
 
 // Stora mappar ritas lite i taget, när man närmar sig slutet av det som syns.
 let rest = [];
@@ -87,7 +102,8 @@ function grow() {
   more.disconnect();
   $("grid").append(...rest.slice(0, 200).map(([item, i]) => {
     const button = el("button", { onclick: () => show(i), title: item.name, ariaLabel: item.name });
-    const image = el("img", { loading: "lazy", alt: "", src: url("/tumme/", full(item)) + "?v=" + item.modified });
+    const image = art(item);
+    image.loading = "lazy";
     image.onerror = () => { image.remove(); button.append(el("span", { textContent: item.name })); };
     button.append(image);
     if (item.kind === "video") button.append(el("span", { textContent: "Film" }));
@@ -116,7 +132,12 @@ function show(index) {
   // Hämta nästa bild i förväg, så att den syns direkt.
   const next = items[(current + 1) % items.length];
   if (item.kind === "image" && next.kind === "image") node.onload = () => { new Image().src = url("/fil/", full(next)); };
-  $("stage").replaceChildren(node);
+  if (item.kind === "audio") {
+    const cover = art(item);
+    cover.className = "cover";
+    cover.onerror = () => cover.remove();
+    $("stage").replaceChildren(el("div", { className: "song" }, cover, node));
+  } else $("stage").replaceChildren(node);
   $("caption").textContent = item.name;
   $("save").href = src + "?ladda=1";
   if (!$("viewer").open) $("viewer").showModal();

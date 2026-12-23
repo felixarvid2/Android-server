@@ -14,8 +14,8 @@ android {
         applicationId = "app.fickserver"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     // Publik testnyckel som ligger i repot, så att APK:er byggda på olika datorer kan

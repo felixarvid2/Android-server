@@ -21,6 +21,9 @@ import java.util.concurrent.atomic.AtomicInteger
 private const val SIZE = 360
 private const val MAX_CACHE = 200_000_000L
 
+/** Står för filer som saknar förhandsbild, så att telefonen inte försöker på nytt varje gång. */
+private val NONE = ByteArray(0)
+
 /** Gör små förhandsbilder till mediegalleriet och sparar dem i appens cache. */
 class Thumbnails(private val context: Context, private val storage: Storage, private val uriOf: (String) -> Uri) {
     private val folder = File(context.cacheDir, "tummar").apply { mkdirs() }
@@ -30,7 +33,7 @@ class Thumbnails(private val context: Context, private val storage: Storage, pri
 
     /** De senaste bilderna ligger kvar i minnet, så att det går fort att bläddra fram och tillbaka. */
     private val recent = object : LruCache<String, ByteArray>(8_000_000) {
-        override fun sizeOf(key: String, value: ByteArray) = value.size
+        override fun sizeOf(key: String, value: ByteArray) = value.size + 500
     }
     private val making = ConcurrentHashMap<String, Any>()
     private val made = AtomicInteger()
@@ -39,15 +42,17 @@ class Thumbnails(private val context: Context, private val storage: Storage, pri
         // Ändras bilden får den ett annat datum, och då har även sidan bett om den på nytt.
         val entry = storage.peek(path)?.takeIf { !it.isDir } ?: return null
         val key = "$path ${entry.modified} ${entry.size}"
-        recent[key]?.let { return it }
+        recent[key]?.let { return it.ifUsable() }
         // Ber två om samma bild samtidigt väntar den andra i stället för att göra om jobbet.
         val lock = making.getOrPut(key) { Any() }
         try {
-            return synchronized(lock) { recent[key] ?: find(path, key)?.also { recent.put(key, it) } }
+            return synchronized(lock) { (recent[key] ?: (find(path, key) ?: NONE).also { recent.put(key, it) }).ifUsable() }
         } finally {
             making.remove(key, lock)
         }
     }
+
+    private fun ByteArray.ifUsable() = takeIf { it.isNotEmpty() }
 
     private fun find(path: String, key: String): ByteArray? {
         val uri = uriOf(path)
@@ -99,7 +104,7 @@ class Thumbnails(private val context: Context, private val storage: Storage, pri
     private fun make(uri: Uri, path: String): Bitmap? {
         // Att fråga Android om filtypen eller öppna en bild som film är långsamt, så ändelsen får avgöra först.
         val kind = contentTypeOf(path).contentType
-        return if (kind == "image") picture(uri, path) else frame(uri) ?: if (kind == "video" || kind == "audio") null else picture(uri, path)
+        return if (kind == "image") picture(uri, path) else if (kind == "audio") cover(uri) else frame(uri) ?: if (kind == "video") null else picture(uri, path)
     }
 
     private fun picture(uri: Uri, path: String): Bitmap? {
@@ -128,6 +133,22 @@ class Thumbnails(private val context: Context, private val storage: Storage, pri
         } finally {
             retriever.release()
         }
+    }
+
+    /** Omslaget som ligger i de flesta musikfiler. */
+    private fun cover(uri: Uri): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        val bytes = try {
+            retriever.setDataSource(context, uri)
+            retriever.embeddedPicture
+        } catch (_: RuntimeException) {
+            null
+        } finally {
+            retriever.release()
+        } ?: return null
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample(options.outWidth, options.outHeight) })
     }
 
     private fun sample(width: Int, height: Int) = (minOf(width, height) / SIZE).coerceAtLeast(1)
