@@ -51,7 +51,7 @@ internal fun Route.notesRoutes(env: ServerEnv) {
         if (call.rejectForeign()) return@post
         val text = call.bodyText(20_000).trim()
         if (text.isEmpty()) return@post call.respondText("Lappen är tom", status = HttpStatusCode.BadRequest)
-        if (store.all(NOTES).size >= 500) return@post call.respondText("Tavlan är full. Ta bort något först.", status = HttpStatusCode.InsufficientStorage)
+        if (store.count(NOTES) >= 500) return@post call.respondText("Tavlan är full. Ta bort något först.", status = HttpStatusCode.InsufficientStorage)
         val note = JsonObject(mapOf("text" to JsonPrimitive(text), "time" to JsonPrimitive(System.currentTimeMillis())))
         val saved = withContext(Dispatchers.IO) { store.put(NOTES, null, note) }
         env.log.add(call.client, "satte upp en lapp")
@@ -76,20 +76,30 @@ internal class Poll(question: String, options: String, private val store: JsonSt
         .ifEmpty { listOf("Pizza", "Tacos", "Sushi") }
     private val key = JsonPrimitive((listOf(this.question) + this.options).joinToString("\n"))
 
-    private fun current() = store.all("roster").filter { it["fraga"] == key }
+    // Räknas en gång vid starten och hålls sedan aktuell, så att många som tittar samtidigt inte kostar något.
+    private val counts = IntArray(this.options.size)
 
-    fun votes(): List<Int> {
-        val counts = current().groupingBy { it["val"].toString().toInt() }.eachCount()
-        return options.indices.map { counts[it] ?: 0 }
+    init {
+        store.all(VOTES).forEach { vote -> optionOf(vote)?.let { counts[it]++ } }
     }
 
-    fun voteOf(voter: String) = store.get("roster", voter)?.takeIf { it["fraga"] == key }?.get("val")?.toString()?.toInt()
+    private fun optionOf(vote: JsonObject?) = vote?.takeIf { it["fraga"] == key }?.get("val")?.toString()?.toIntOrNull()?.takeIf { it in counts.indices }
 
+    @Synchronized
+    fun votes(): List<Int> = counts.toList()
+
+    fun voteOf(voter: String) = optionOf(store.get(VOTES, voter))
+
+    @Synchronized
     fun vote(voter: String, option: Int) {
-        store.put("roster", voter, JsonObject(mapOf("fraga" to key, "val" to JsonPrimitive(option))))
+        val before = voteOf(voter)
+        store.put(VOTES, voter, JsonObject(mapOf("fraga" to key, "val" to JsonPrimitive(option))))
+        before?.let { counts[it]-- }
+        counts[option]++
     }
 }
 
+private const val VOTES = "roster"
 private const val VOTER = "fickserver_rostare"
 
 internal fun Route.pollRoutes(env: ServerEnv) {
@@ -177,6 +187,7 @@ internal fun isHook(call: ApplicationCall) = call.request.path() != "/" && call.
 
 internal fun Route.webhookRoutes(env: ServerEnv) {
     val hooks = ArrayDeque<Hook>()
+    var stored = 0
     var nextId = 1L
     get("/") { call.respondPage("webhook.html") }
     get(HOOK_LIST) {
@@ -185,7 +196,10 @@ internal fun Route.webhookRoutes(env: ServerEnv) {
     }
     delete(HOOK_LIST) {
         if (call.rejectForeign()) return@delete
-        synchronized(hooks) { hooks.clear() }
+        synchronized(hooks) {
+            hooks.clear()
+            stored = 0
+        }
         call.respondJson("{}")
     }
     route("/{path...}") {
@@ -199,7 +213,8 @@ internal fun Route.webhookRoutes(env: ServerEnv) {
                     Hook(nextId++, System.currentTimeMillis(), call.client, call.request.httpMethod.value, call.request.uri, headers, text, body.size > MAX_HOOK),
                 )
                 // Mottagaren är öppen för alla, så minnet måste ha ett tak.
-                while (hooks.size > 100 || hooks.sumOf { it.body.length } > 2_000_000) hooks.removeLast()
+                stored += text.length
+                while (hooks.size > 100 || stored > 2_000_000) stored -= hooks.removeLast().body.length
             }
             env.log.add(call.client, "skickade ${call.request.httpMethod.value} ${call.request.path().take(60)}")
             call.respondText("OK")

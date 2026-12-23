@@ -8,11 +8,13 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.defaultForFilePath
 import io.ktor.http.encodeURLPathPart
+import io.ktor.http.headersOf
 import io.ktor.http.withCharset
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationCallPipeline
 import io.ktor.server.application.call
 import io.ktor.server.application.install
+import io.ktor.server.application.isHandled
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.autohead.AutoHeadResponse
@@ -39,12 +41,21 @@ import io.ktor.utils.io.writer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.Deflater
+import java.util.zip.GZIPOutputStream
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -97,16 +108,19 @@ internal fun startHttp(
             try {
                 proceed()
             } catch (_: BadPathException) {
-                if (call.response.status() == null) call.respondText("Ogiltig sökväg", status = HttpStatusCode.BadRequest)
+                if (!call.isHandled) call.respondText("Ogiltig sökväg", status = HttpStatusCode.BadRequest)
+            } catch (e: IOException) {
+                // Till exempel en mapp som togs bort eller ett minneskort som drogs ut. Har svaret börjat går det inte att rädda.
+                if (call.isHandled) throw e
+                call.respondText("Mappen eller filen går inte att nå just nu", status = if (e is FileNotFoundException) HttpStatusCode.NotFound else HttpStatusCode.ServiceUnavailable)
             }
         }
         routing {
             get("$INTERNAL/{file}") {
                 val file = call.parameters["file"].orEmpty()
-                val bytes = if (file in publicAssets) WebAssets.bytes(file) else null
-                if (bytes == null) return@get call.respond(HttpStatusCode.NotFound)
-                call.response.header(HttpHeaders.CacheControl, "max-age=3600")
-                call.respondBytes(bytes, contentTypeOf(file))
+                val asset = (if (file in publicAssets) WebAssets.get(file) else null) ?: return@get call.respond(HttpStatusCode.NotFound)
+                // Utseendet kan ändras när appen uppdateras. Typsnitten gör det aldrig.
+                call.respondAsset(asset, if (file.endsWith(".woff2")) "max-age=2592000" else "no-cache")
             }
             post("$INTERNAL/login") { auth.login(call) }
             routes()
@@ -136,8 +150,15 @@ internal val ApplicationCall.client: String get() {
 
 private val loopback = setOf("127.0.0.1", "0:0:0:0:0:0:0:1", "::1")
 
+private val types = ConcurrentHashMap<String, ContentType>()
+
 internal fun contentTypeOf(name: String): ContentType {
-    val type = when (name.substringAfterLast('.', "").lowercase()) {
+    val end = name.substringAfterLast('.', "").lowercase()
+    return types[end] ?: findType(end).also { if (types.size < 1_000) types[end] = it }
+}
+
+private fun findType(end: String): ContentType {
+    val type = when (end) {
         "heic" -> ContentType("image", "heic")
         "webp" -> ContentType("image", "webp")
         "webm" -> ContentType("video", "webm")
@@ -147,14 +168,18 @@ internal fun contentTypeOf(name: String): ContentType {
         "js", "mjs" -> ContentType("text", "javascript")
         "svg" -> ContentType("image", "svg+xml")
         "woff2" -> ContentType("font", "woff2")
-        else -> ContentType.defaultForFilePath(name)
+        "webmanifest" -> ContentType("application", "manifest+json")
+        else -> ContentType.defaultForFilePath("fil.$end")
     }
     return if (type.contentType == "text") type.withCharset(Charsets.UTF_8) else type
 }
 
 internal suspend fun ApplicationCall.respondJson(body: String, status: HttpStatusCode = HttpStatusCode.OK) {
     response.header(HttpHeaders.CacheControl, "no-store")
-    respondText(body, ContentType.Application.Json, status)
+    // Långa listor blir ungefär en tiondel så stora, och det märks på ett trådlöst nät.
+    if (body.length < 2_000 || !acceptsGzip) return respondText(body, ContentType.Application.Json, status)
+    response.header(HttpHeaders.ContentEncoding, "gzip")
+    respondBytes(gzip(body.toByteArray(), Deflater.BEST_SPEED), ContentType.Application.Json, status)
 }
 
 internal suspend fun ApplicationCall.respondPage(
@@ -162,6 +187,8 @@ internal suspend fun ApplicationCall.respondPage(
     values: Map<String, String> = emptyMap(),
     status: HttpStatusCode = HttpStatusCode.OK,
 ) {
+    // En sida utan egna värden är alltid likadan, så webbläsaren får spara den och bara fråga om den har ändrats.
+    if (values.isEmpty() && status == HttpStatusCode.OK) return respondAsset(WebAssets.get(page)!!, "no-cache")
     response.header(HttpHeaders.CacheControl, "no-store")
     respondText(WebAssets.page(page, values), ContentType.Text.Html.withCharset(Charsets.UTF_8), status)
 }
@@ -173,14 +200,103 @@ internal suspend fun ApplicationCall.rejectForeign(): Boolean {
     return true
 }
 
+private val ApplicationCall.acceptsGzip get() = request.header(HttpHeaders.AcceptEncoding)?.contains("gzip") == true
+
+private fun gzip(bytes: ByteArray, level: Int): ByteArray {
+    val out = ByteArrayOutputStream(bytes.size / 4 + 64)
+    object : GZIPOutputStream(out, 8 * 1024) {
+        init {
+            def.setLevel(level)
+        }
+    }.use { it.write(bytes) }
+    return out.toByteArray()
+}
+
+/** En färdig fil i minnet, även packad om det lönar sig. */
+internal class Asset(val bytes: ByteArray, val type: ContentType) {
+    val packed: ByteArray? by lazy {
+        if (bytes.size < 1_000 || !isText(type)) null
+        else gzip(bytes, Deflater.BEST_COMPRESSION)
+    }
+    val tag: String by lazy { "\"${MessageDigest.getInstance("SHA-256").digest(bytes).take(9).joinToString("") { "%02x".format(it) }}\"" }
+}
+
+private fun isText(type: ContentType) =
+    type.contentType == "text" || type.contentSubtype in setOf("json", "svg+xml", "javascript", "xml", "manifest+json")
+
+/** Svarar med något ur minnet. Har besökaren redan samma version skickas bara ett "oförändrad". */
+internal suspend fun ApplicationCall.respondAsset(asset: Asset, cache: String) {
+    response.header(HttpHeaders.CacheControl, cache)
+    response.header(HttpHeaders.ETag, asset.tag)
+    if (hasVersion(asset.tag)) return respond(HttpStatusCode.NotModified)
+    val packed = asset.packed ?: return respondBytes(asset.bytes, asset.type)
+    response.header(HttpHeaders.Vary, HttpHeaders.AcceptEncoding)
+    // Den som ber om en del av filen ska få den opackade.
+    if (!acceptsGzip || request.header(HttpHeaders.Range) != null) {
+        return respondBytes(asset.bytes, asset.type)
+    }
+    response.header(HttpHeaders.ContentEncoding, "gzip")
+    respondBytes(packed, asset.type)
+}
+
+internal fun ApplicationCall.hasVersion(tag: String) =
+    request.header(HttpHeaders.IfNoneMatch)?.split(',')?.any { it.trim().removePrefix("W/") == tag } == true
+
+/** Appens egna sidor. De läses ur installationsfilen en gång och ligger sedan i minnet. */
 internal object WebAssets {
-    fun bytes(name: String): ByteArray? = javaClass.classLoader!!.getResourceAsStream("web/$name")?.use { it.readBytes() }
+    private val assets = ConcurrentHashMap<String, Asset>()
+    private val templates = ConcurrentHashMap<String, List<String>>()
+    private val slot = Regex("\\{\\{(\\w+)\\}\\}")
+
+    fun get(name: String): Asset? = assets[name] ?: read(name)?.let { Asset(it, contentTypeOf(name)) }?.also { assets[name] = it }
+
+    private fun read(name: String) = javaClass.classLoader!!.getResourceAsStream("web/$name")?.use { it.readBytes() }
 
     /** Fyller i {{namn}} i en sida. Värdena görs ofarliga för HTML. */
-    fun page(name: String, values: Map<String, String>): String =
-        values.entries.fold(bytes(name)!!.decodeToString()) { html, (key, value) ->
-            html.replace("{{$key}}", escapeHtml(value))
+    fun page(name: String, values: Map<String, String>): String {
+        // Varannan bit är text och varannan namnet på ett värde.
+        val parts = templates.getOrPut(name) {
+            val text = get(name)!!.bytes.decodeToString()
+            buildList {
+                var at = 0
+                slot.findAll(text).forEach {
+                    add(text.substring(at, it.range.first))
+                    add(it.groupValues[1])
+                    at = it.range.last + 1
+                }
+                add(text.substring(at))
+            }
         }
+        return buildString {
+            parts.forEachIndexed { i, part -> append(if (i % 2 == 0) part else values[part]?.let(::escapeHtml) ?: "{{$part}}") }
+        }
+    }
+}
+
+/** Små filer som hämtas ofta, till exempel på en webbplats, hålls i minnet tills de ändras. */
+internal class FileCache(private val storage: Storage, private val limit: Int = 12_000_000) {
+    private class Saved(val modified: Long, val size: Long, val asset: Asset)
+
+    private var used = 0
+    private val files = LinkedHashMap<String, Saved>(64, 0.75f, true)
+
+    fun get(path: String, entry: Entry): Asset? {
+        if (entry.size > 512 * 1024) return null
+        synchronized(files) { files[path] }?.let { if (it.modified == entry.modified && it.size == entry.size) return it.asset }
+        val asset = Asset(storage.open(path).use { it.readBytes() }, contentTypeOf(entry.name))
+        // Ändras filen precis nu är det bättre att läsa om den nästa gång.
+        if (asset.bytes.size.toLong() != entry.size) return asset
+        synchronized(files) {
+            files.put(path, Saved(entry.modified, entry.size, asset))?.let { used -= it.asset.bytes.size }
+            used += asset.bytes.size
+            val oldest = files.entries.iterator()
+            while (used > limit && oldest.hasNext()) {
+                used -= oldest.next().value.asset.bytes.size
+                oldest.remove()
+            }
+        }
+        return asset
+    }
 }
 
 internal fun escapeHtml(text: String) = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -194,6 +310,9 @@ internal class StorageContent(
 ) : OutgoingContent.ReadChannelContent() {
     override val contentLength get() = entry.size
     override val contentType get() = contentTypeOf(entry.name)
+
+    // De ligger här för att den som fortsätter en avbruten hämtning ska få hela filen om den har ändrats.
+    override val headers = headersOf(HttpHeaders.ETag to listOf(entry.tag), HttpHeaders.LastModified to listOf(httpDate(entry.modified)))
 
     override fun readFrom() = read(0, entry.size)
     override fun readFrom(range: LongRange) = read(range.first, range.last - range.first + 1)
@@ -226,8 +345,17 @@ internal suspend fun ApplicationCall.respondFile(storage: Storage, path: String,
     if (download) {
         response.header(HttpHeaders.ContentDisposition, "attachment; filename*=UTF-8''${entry.name.encodeURLPathPart()}")
     }
+    if (hasVersion(entry.tag)) {
+        response.header(HttpHeaders.ETag, entry.tag)
+        return respond(HttpStatusCode.NotModified)
+    }
     respond(StorageContent(storage, path, entry))
 }
+
+internal val Entry.tag get() = "\"${size.toString(16)}-${modified.toString(16)}\""
+
+private val httpDateFormat = DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).withZone(ZoneOffset.UTC)
+internal fun httpDate(time: Long): String = httpDateFormat.format(Instant.ofEpochMilli(time))
 
 /** Stoppar den som gissar koder: efter fem fel får enheten vänta en minut. */
 internal class LoginGuard(private val now: () -> Long = System::currentTimeMillis) {
@@ -247,6 +375,7 @@ internal class LoginGuard(private val now: () -> Long = System::currentTimeMilli
 
     @Synchronized
     fun failed(client: String) {
+        if (tries.size > 1_000) tries.values.removeAll { now() - it.since > 60_000 }
         val t = tries.getOrPut(client) { Tries(0, now()) }
         t.count++
         t.since = now()

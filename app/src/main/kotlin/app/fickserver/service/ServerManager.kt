@@ -21,13 +21,20 @@ import app.fickserver.engine.Storage
 import app.fickserver.engine.freeName
 import app.fickserver.engine.safeFileName
 import app.fickserver.engine.startServer
+import app.fickserver.engine.write
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -36,6 +43,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 
 sealed interface ServerState {
@@ -49,7 +58,8 @@ sealed interface ServerState {
 
 /** Startar och stoppar servrar. [HostService] håller appen vid liv så länge någon är igång. */
 class ServerManager(private val context: Context, private val settings: Settings, private val publicAccess: PublicAccess) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Ett oväntat fel i en server får inte stänga hela appen.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Oväntat fel", e) })
     private val locks = ServerType.entries.associateWith { Mutex() }
     private val instances = ConcurrentHashMap<ServerType, RunningServer>()
     private val sources = ConcurrentHashMap<ServerType, PhoneSource>()
@@ -126,6 +136,40 @@ class ServerManager(private val context: Context, private val settings: Settings
         }
     }
 
+    init {
+        scope.launch {
+            // Vaktar bara medan något är igång.
+            states.map { it.values.any(ServerState::active) }.distinctUntilChanged().collectLatest { if (it) guard() }
+        }
+    }
+
+    /** Startar om servrar som står som igång men har slutat svara. */
+    private suspend fun guard() {
+        val silent = HashMap<ServerType, Int>()
+        while (true) {
+            delay(30_000)
+            for (type in instances.keys) {
+                val port = settings.config(type).port
+                if (states.value.getValue(type) != ServerState.Running || answers(port)) {
+                    silent.remove(type)
+                    continue
+                }
+                // En gång kan vara en tillfällighet, till exempel att telefonen är mycket upptagen.
+                if (silent.merge(type, 1, Int::plus)!! < 2) continue
+                silent.remove(type)
+                log(type).add("Fickserver", "startade om servern för att den slutat svara")
+                sync(type, restart = true)
+            }
+        }
+    }
+
+    private fun answers(port: Int) = try {
+        Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 5_000) }
+        true
+    } catch (_: IOException) {
+        false
+    }
+
     private suspend fun open(type: ServerType) {
         val config = settings.config(type)
         try {
@@ -133,7 +177,7 @@ class ServerManager(private val context: Context, private val settings: Settings
             if (storage != null && storage.stat("") == null) throw IOException("Mappen saknas")
             if (type.needsScreen) withTimeout(10_000) { foreground.first { type in it } }
             val source = sources[type] ?: openSource(type, config)?.also { sources[type] = it }
-            val thumbnails = if (type == ServerType.MEDIA) thumbnails(type, storage!!) else null
+            val thumbnails = if (type == ServerType.MEDIA || type == ServerType.FILES) thumbnails(type, storage!!) else null
             instances[type] = startServer(
                 ServerEnv(
                     type, config, log(type), settings.secret, storage, context.filesDir, source,
@@ -168,7 +212,11 @@ class ServerManager(private val context: Context, private val settings: Settings
     }
 
     private suspend fun close(type: ServerType, keepSource: Boolean = false) {
-        instances.remove(type)?.stop()
+        try {
+            instances.remove(type)?.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "${type.id} stoppades inte rent", e)
+        }
         if (!keepSource) sources.remove(type)?.close()
     }
 
@@ -208,9 +256,12 @@ class ServerManager(private val context: Context, private val settings: Settings
                 val name = safeFileName(displayName(uri)) ?: "fil"
                 // En ny version av webbplatsens index.html ska ersätta den gamla.
                 val target = if (type == ServerType.WEBSITE) name else storage.freeName("", name)
-                context.contentResolver.openInputStream(uri)!!.use { input -> storage.create(target).use { input.copyTo(it) } }
+                val input = context.contentResolver.openInputStream(uri) ?: throw IOException("Tom fil")
+                input.use { storage.write(target) { out -> it.copyTo(out, 64 * 1024) } }
                 true
-            } catch (e: IOException) {
+            } catch (e: Exception) {
+                // Appen som filen kommer från kan svara med nästan vilket fel som helst.
+                if (e !is IOException && e !is RuntimeException || e is CancellationException) throw e
                 Log.w(TAG, "Filen kunde inte läggas till", e)
                 false
             }

@@ -4,15 +4,14 @@ import java.io.BufferedReader
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStreamReader
-import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
@@ -35,7 +34,9 @@ internal class FtpServer(private val env: ServerEnv) : RunningServer {
                 val socket = try {
                     listener.accept()
                 } catch (_: IOException) {
-                    break
+                    // Till exempel för många öppna filer. Det går över, så servern får inte ge upp.
+                    if (!listener.isClosed) Thread.sleep(200)
+                    continue
                 }
                 if (clients.size >= MAX_CLIENTS) {
                     socket.close()
@@ -76,7 +77,6 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
 
     fun run() {
         control.soTimeout = 10 * 60_000
-        env.log.seen(client)
         reply(220, "Fickserver")
         try {
             while (true) {
@@ -142,7 +142,7 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
                 val entry = find(resolve(argument))
                 if (entry.isDir) reply(550, "Det är en mapp") else reply(213, entry.size.toString())
             }
-            "MDTM" -> reply(213, stamp("yyyyMMddHHmmss", find(resolve(argument)).modified))
+            "MDTM" -> reply(213, stamp(exact, find(resolve(argument)).modified))
             "REST" -> {
                 restart = argument.trim().toLongOrNull()?.takeIf { it >= 0 } ?: return reply(501, "Ogiltig position")
                 reply(350, "Fortsätter från $restart")
@@ -158,7 +158,7 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
                 val path = resolve(argument)
                 val entry = find(path)
                 if (entry.isDir == (command == "DELE")) return@ifAllowed reply(550, "Fel sorts fil")
-                if (entry.isDir && storage.list(path).isNotEmpty()) return@ifAllowed reply(550, "Mappen är inte tom")
+                if (entry.isDir && storage.list(path).any { !isPartial(it.name) }) return@ifAllowed reply(550, "Mappen är inte tom")
                 storage.delete(path)
                 env.log.add(client, "tog bort ${entry.name}")
                 reply(250, "Borttagen")
@@ -263,7 +263,7 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
         // Vissa program skickar växlar som "-la" före sökvägen.
         val path = resolve(argument.split(' ').dropWhile { it.startsWith("-") }.joinToString(" "))
         val entry = find(path)
-        val entries = if (entry.isDir) storage.list(path) else listOf(entry)
+        val entries = if (entry.isDir) storage.list(path).filterNot { isPartial(it.name) } else listOf(entry)
         transfer { data ->
             val text = entries.joinToString("") { format(it) + "\r\n" }
             data.getOutputStream().write(text.toByteArray())
@@ -295,29 +295,29 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
         // Att skriva över är att ta bort det gamla, så det kräver samma tillåtelse.
         if (existing != null && !env.config.allowDelete) return reply(553, "Filen finns redan")
         transfer { data ->
-            val out: OutputStream = storage.create(path)
-            try {
-                out.use { data.getInputStream().copyTo(it, 64 * 1024) }
-            } catch (e: IOException) {
-                runCatching { storage.delete(path) }
-                throw e
-            }
+            storage.write(path) { data.getInputStream().copyTo(it, 64 * 1024) }
             env.log.add(client, "laddade upp $name")
         }
     }
 
     private fun listLine(entry: Entry): String {
         val recent = System.currentTimeMillis() - entry.modified < 180L * 24 * 3600 * 1000
-        val date = stamp(if (recent) "MMM dd HH:mm" else "MMM dd  yyyy", entry.modified)
+        val date = stamp(if (recent) recentDate else oldDate, entry.modified)
         val mode = if (entry.isDir) "drwxr-xr-x" else "-rw-r--r--"
         return "$mode 1 telefon telefon ${entry.size.toString().padStart(12)} $date ${entry.name}"
     }
 
     private fun facts(entry: Entry): String {
         val type = if (entry.isDir) "type=dir;" else "type=file;size=${entry.size};"
-        return "${type}modify=${stamp("yyyyMMddHHmmss", entry.modified)}; ${entry.name}"
+        return "${type}modify=${stamp(exact, entry.modified)}; ${entry.name}"
     }
 
-    private fun stamp(pattern: String, time: Long) =
-        SimpleDateFormat(pattern, Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(time))
+    private fun stamp(format: DateTimeFormatter, time: Long): String = format.format(Instant.ofEpochMilli(time))
+
+    private companion object {
+        fun format(pattern: String): DateTimeFormatter = DateTimeFormatter.ofPattern(pattern, Locale.US).withZone(ZoneOffset.UTC)
+        val exact = format("yyyyMMddHHmmss")
+        val recentDate = format("MMM dd HH:mm")
+        val oldDate = format("MMM dd  yyyy")
+    }
 }

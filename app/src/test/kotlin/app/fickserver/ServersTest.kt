@@ -108,6 +108,158 @@ class ServersTest {
         assertEquals(emptyList<String>(), root.list()!!.toList())
     }
 
+    @Test fun brokenUploadContinuesWhereItStopped() {
+        val root = start(ServerType.FILES)
+        val id = "0123456789abcdef"
+        val data = "abcdefghij"
+        Socket("127.0.0.1", port).use {
+            it.getOutputStream().write("PUT /api/upload?path=&name=film.mp4&id=$id&offset=0&total=10 HTTP/1.1\r\nHost: x\r\n$APP_HEADER: 1\r\nContent-Length: 10\r\n\r\n${data.take(4)}".toByteArray())
+            it.getOutputStream().flush()
+            Thread.sleep(300)
+        }
+        val state = request("GET", "/api/upload?path=&id=$id").body()
+        assertEquals("""{"received":4,"done":false}""", state)
+        // Halva filer syns inte för någon.
+        assertFalse("fickserver" in request("GET", "/api/list?path=").body())
+        assertEquals(409, request("PUT", "/api/upload?path=&name=film.mp4&id=$id&offset=2&total=10", data.drop(2), APP_HEADER, "1").statusCode())
+        val rest = request("PUT", "/api/upload?path=&name=film.mp4&id=$id&offset=4&total=10", data.drop(4), APP_HEADER, "1")
+        assertEquals("""{"name":"film.mp4"}""", rest.body())
+        assertEquals(listOf("film.mp4"), root.list()!!.toList())
+        assertEquals(data, File(root, "film.mp4").readText())
+        assertTrue("\"done\":true" in request("GET", "/api/upload?path=&id=$id").body())
+    }
+
+    @Test fun theNewestConnectionOwnsAnUpload() {
+        val root = start(ServerType.FILES)
+        val id = "aaaabbbbccccdddd"
+        val head = "PUT /api/upload?path=&name=a.txt&id=$id&offset=0&total=6 HTTP/1.1\r\nHost: x\r\n$APP_HEADER: 1\r\nContent-Length: 6\r\n\r\n"
+        Socket("127.0.0.1", port).use { old ->
+            old.getOutputStream().write((head + "abc").toByteArray())
+            Thread.sleep(300)
+            assertTrue("\"received\":3" in request("GET", "/api/upload?path=&id=$id").body())
+            // Den gamla anslutningen vaknar till liv igen. Den får inte skriva något.
+            old.getOutputStream().write("XXX".toByteArray())
+            Thread.sleep(300)
+            assertEquals(200, request("PUT", "/api/upload?path=&name=a.txt&id=$id&offset=3&total=6", "def", APP_HEADER, "1").statusCode())
+        }
+        assertEquals("abcdef", File(root, "a.txt").readText())
+        assertEquals(1, root.list()!!.size)
+    }
+
+    @Test fun oldPartialsAreRemoved() {
+        val root = start(ServerType.FILES)
+        val old = File(root, partialName("gammal")).apply { writeText("x"); setLastModified(System.currentTimeMillis() - 48 * 3600_000L) }
+        val new = File(root, partialName("nyss")).apply { writeText("x") }
+        request("PUT", "/api/upload?path=&name=a.txt", "x", APP_HEADER, "1")
+        assertFalse(old.exists())
+        assertTrue(new.exists())
+    }
+
+    @Test fun filesCanBeRenamedMovedAndFound() {
+        val root = start(ServerType.FILES) { it.copy(allowDelete = true) }
+        File(root, "resa/dag 1").mkdirs()
+        File(root, "resa/dag 1/Båten på sjön.jpg").writeText("x")
+        File(root, "a.txt").writeText("a")
+        File(root, "b.txt").writeText("b")
+        fun move(query: String) = request("POST", "/api/move?$query", null, APP_HEADER, "1").statusCode()
+        assertEquals(200, move("path=a.txt&name=c.txt"))
+        assertEquals(409, move("path=b.txt&name=c.txt"))
+        assertEquals(200, move("path=c.txt&to=resa"))
+        assertEquals("a", File(root, "resa/c.txt").readText())
+        assertEquals("b", File(root, "b.txt").readText())
+        assertEquals(409, move("path=resa&to=resa/dag%201"))
+        assertEquals(400, move("path=&to=resa"))
+        assertEquals(400, move("path=b.txt&to=../"))
+        assertEquals(403, request("POST", "/api/move?path=b.txt&name=x").statusCode())
+        val found = request("GET", "/api/search?path=&q=b%C3%A5t%20sj%C3%B6").body()
+        assertTrue(found, "Båten på sjön.jpg" in found && "\"folder\":\"resa/dag 1\"" in found)
+        assertTrue("\"items\":[]" in request("GET", "/api/search?path=&q=finnsinte").body())
+    }
+
+    @Test fun onlyReceiveHidesEverything() {
+        val root = start(ServerType.FILES) { it.copy(onlyReceive = true, allowDelete = true) }
+        File(root, "hemligt.txt").writeText("hemligt")
+        assertFalse("hemligt" in request("GET", "/api/list?path=").body())
+        for (path in listOf("/fil/hemligt.txt", "/zip?path=", "/api/search?path=&q=hem", "/tumme/hemligt.txt")) assertEquals(path, 403, request("GET", path).statusCode())
+        for (path in listOf("/api/delete?path=hemligt.txt", "/api/move?path=hemligt.txt&name=x", "/api/mkdir?path=&name=x")) {
+            assertEquals(path, 403, request("POST", path, null, APP_HEADER, "1").statusCode())
+        }
+        assertEquals(200, request("PUT", "/api/upload?path=finns/inte&name=svar.txt", "42", APP_HEADER, "1").statusCode())
+        assertEquals("42", File(root, "svar.txt").readText())
+    }
+
+    @Test fun chosenFilesAndPackedFormatsInZip() {
+        val root = start(ServerType.FILES)
+        val picture = ByteArray(300_000) { (it * 7).toByte() }
+        File(root, "a.jpg").writeBytes(picture)
+        File(root, "b.txt").writeText("b".repeat(10_000))
+        File(root, "c.txt").writeText("c")
+        val get = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/zip?path=&fil=a.jpg&fil=b.txt")).build()
+        val files = HashMap<String, ByteArray>()
+        ZipInputStream(http.send(get, HttpResponse.BodyHandlers.ofInputStream()).body()).use { while (true) files[(it.nextEntry ?: break).name] = it.readBytes() }
+        assertEquals(setOf("a.jpg", "b.txt"), files.keys)
+        assertArrayEquals(picture, files["a.jpg"])
+        assertEquals(10_000, files["b.txt"]!!.size)
+    }
+
+    @Test fun unchangedFilesAreNotSentAgain() {
+        val root = start(ServerType.WEBSITE)
+        File(root, "index.html").writeText("<h1>ett</h1>".repeat(200))
+        val first = request("GET", "/")
+        assertEquals(304, request("GET", "/", null, "If-None-Match", first.header("ETag")).statusCode())
+        val packed = request("GET", "/", null, "Accept-Encoding", "gzip")
+        assertEquals("gzip", packed.header("Content-Encoding"))
+        assertTrue(packed.body().length < 500)
+        File(root, "index.html").writeText("<h1>två</h1>")
+        assertEquals("<h1>två</h1>", request("GET", "/", null, "If-None-Match", first.header("ETag")).body())
+    }
+
+    @Test fun continuedDownloadStartsOverIfTheFileChanged() {
+        val root = start(ServerType.FILES)
+        File(root, "a.txt").writeText("0123456789")
+        val tag = request("GET", "/fil/a.txt").header("ETag")
+        assertEquals("56789", request("GET", "/fil/a.txt", null, "Range", "bytes=5-", "If-Range", tag).body())
+        File(root, "a.txt").writeText("helt ny text")
+        assertEquals("helt ny text", request("GET", "/fil/a.txt", null, "Range", "bytes=5-", "If-Range", tag).body())
+    }
+
+    @Test fun freeNamesAreFoundQuickly() {
+        val storage = FileStorage(temp.root)
+        assertEquals("a.jpg", storage.freeName("", "a.jpg"))
+        File(temp.root, "a.jpg").writeText("x")
+        assertEquals("a (1).jpg", storage.freeName("", "a.jpg"))
+        (1..9).forEach { File(temp.root, "a ($it).jpg").writeText("x") }
+        assertEquals("a (10).jpg", storage.freeName("", "a.jpg"))
+        assertTrue(safeFileName("å".repeat(300) + ".txt")!!.toByteArray().size <= 200)
+        assertNull(safeFileName(partialName("x")))
+    }
+
+    @Test fun databaseSurvivesPowerLossAndGrows() {
+        val file = File(temp.root, "db.json")
+        val value = kotlinx.serialization.json.JsonObject(mapOf("a" to kotlinx.serialization.json.JsonPrimitive("x".repeat(500))))
+        JsonStore(file).apply { repeat(2_000) { put("saker", null, value) }; remove("saker", "7") }
+        // Strömmen gick mitt i en rad.
+        File(temp.root, "db.json.logg").appendText("{\"n\":\"saker\",\"i\":\"99")
+        JsonStore(file).apply {
+            assertEquals(1_999, count("saker"))
+            assertNull(get("saker", "7"))
+            assertEquals("\"2001\"", put("saker", null, value)["id"].toString())
+        }
+        assertEquals(2_000, JsonStore(file).count("saker"))
+        assertFalse(File(temp.root, "db.json.ny").exists())
+    }
+
+    @Test fun topicTreeMatchesLikeTheStandard() {
+        val tree = TopicTree<String>()
+        val filters = listOf("hem/+/temp", "hem/#", "#", "+/kök/temp", "hem/kök/temp", "\$SYS/#", "+", "hem/kök/+")
+        filters.forEach { tree.add(it, it, 0) }
+        for (topic in listOf("hem/kök/temp", "hem", "hem/sal/temp", "\$SYS/tid", "x", "hem//temp", "a/b/c/d")) {
+            assertEquals(topic, filters.filter { matches(it, topic) }.toSet(), tree.find(topic).keys)
+        }
+        filters.forEach { tree.remove(it, it) }
+        assertTrue(tree.find("hem/kök/temp").isEmpty())
+    }
+
     @Test fun largeFileSurvivesRoundTrip() {
         val root = start(ServerType.FILES)
         val data = ByteArray(20_000_000) { (it * 31).toByte() }

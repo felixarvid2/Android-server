@@ -37,7 +37,7 @@ main, header.bar > div { max-width: 1400px; }
 <dialog id="viewer" aria-label="Visning">
   <div class="top"><span id="caption"></span><a id="save" class="button">Hämta</a><button id="close">Stäng</button></div>
   <div id="stage"></div>
-  <div class="bottom"><button id="previous">Föregående</button><button id="next">Nästa</button></div>
+  <div class="bottom"><button id="previous">Föregående</button><button id="play">Bildspel</button><button id="next">Nästa</button></div>
 </dialog>
 <script>
 const $ = id => document.getElementById(id);
@@ -74,32 +74,58 @@ async function load() {
   $("sound").replaceChildren(...sounds.map(i => el("li", {}, el("button", { className: "open", onclick: () => show(items.indexOf(i)) },
     el("span", { className: "mark", textContent: i.name.split(".").pop().slice(0, 4) }), el("span", { className: "name", textContent: i.name })))));
   $("sound").hidden = !sounds.length;
-  $("grid").replaceChildren(...pictures.map((item, i) => {
+  rest = pictures.map((item, i) => [item, i]);
+  $("grid").replaceChildren();
+  grow();
+  $("empty").hidden = data.items.length > 0;
+}
+
+// Stora mappar ritas lite i taget, när man närmar sig slutet av det som syns.
+let rest = [];
+const more = new IntersectionObserver(seen => { if (seen.some(s => s.isIntersecting)) grow(); }, { rootMargin: "1500px" });
+function grow() {
+  more.disconnect();
+  $("grid").append(...rest.slice(0, 200).map(([item, i]) => {
     const button = el("button", { onclick: () => show(i), title: item.name, ariaLabel: item.name });
-    const image = el("img", { loading: "lazy", alt: "", src: url("/tumme/", full(item)) });
+    const image = el("img", { loading: "lazy", alt: "", src: url("/tumme/", full(item)) + "?v=" + item.modified });
     image.onerror = () => { image.remove(); button.append(el("span", { textContent: item.name })); };
     button.append(image);
     if (item.kind === "video") button.append(el("span", { textContent: "Film" }));
     return button;
   }));
-  $("empty").hidden = data.items.length > 0;
+  rest = rest.slice(200);
+  if (rest.length) more.observe($("grid").lastElementChild);
 }
+
+// Bilderna byts var femte sekund. Filmer får spela klart.
+let playing = false, timer;
+function setPlaying(on) {
+  playing = on;
+  $("play").textContent = on ? "Pausa" : "Bildspel";
+  clearTimeout(timer);
+  if (on && items[current].kind === "image") timer = setTimeout(() => show(current + 1), 5000);
+}
+$("play").onclick = () => setPlaying(!playing);
 
 function show(index) {
   current = (index + items.length) % items.length;
   const item = items[current], src = url("/fil/", full(item));
   const node = item.kind === "image" ? el("img", { src, alt: item.name }) : el(item.kind, { src, controls: true, autoplay: true, playsInline: true });
   node.onerror = () => $("stage").replaceChildren(el("p", { textContent: "Webbläsaren kan inte visa den här filen. Hämta den i stället." }));
-  if (item.kind === "audio") node.onended = () => { if (current + 1 < items.length) show(current + 1); };
+  if (item.kind !== "image") node.onended = () => { if (playing || item.kind === "audio" && current + 1 < items.length) show(current + 1); };
+  // Hämta nästa bild i förväg, så att den syns direkt.
+  const next = items[(current + 1) % items.length];
+  if (item.kind === "image" && next.kind === "image") node.onload = () => { new Image().src = url("/fil/", full(next)); };
   $("stage").replaceChildren(node);
   $("caption").textContent = item.name;
   $("save").href = src + "?ladda=1";
   if (!$("viewer").open) $("viewer").showModal();
+  setPlaying(playing);
 }
 $("previous").onclick = () => show(current - 1);
 $("next").onclick = () => show(current + 1);
 $("close").onclick = () => $("viewer").close();
-$("viewer").onclose = () => $("stage").replaceChildren();
+$("viewer").onclose = () => { setPlaying(false); $("stage").replaceChildren(); };
 let startX = 0;
 $("stage").addEventListener("touchstart", e => { startX = e.touches[0].clientX; }, { passive: true });
 $("stage").addEventListener("touchend", e => {

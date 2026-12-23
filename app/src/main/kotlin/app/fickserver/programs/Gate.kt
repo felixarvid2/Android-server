@@ -158,8 +158,7 @@ class Gate(
 
     private fun asset(head: Head, output: OutputStream) {
         val file = head.path.removePrefix("$INTERNAL/")
-        val bytes = if (file in publicAssets) WebAssets.bytes(file) else null
-        if (bytes == null) return respond(output, "404 Not Found", "text/plain", ByteArray(0))
+        val bytes = (if (file in publicAssets) WebAssets.get(file) else null)?.bytes ?: return respond(output, "404 Not Found", "text/plain", ByteArray(0))
         respond(output, "200 OK", contentTypeOf(file).toString(), bytes, "Cache-Control: max-age=3600\r\n")
     }
 

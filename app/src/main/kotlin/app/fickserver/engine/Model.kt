@@ -50,6 +50,8 @@ data class ServerConfig(
     val folder: String? = null,
     val allowUpload: Boolean = true,
     val allowDelete: Boolean = false,
+    /** Besökare kan lämna in filer men inte se vad som finns. Bara Fildelning. */
+    val onlyReceive: Boolean = false,
     val title: String = "",
     val text: String = "",
     val frontCamera: Boolean = false,

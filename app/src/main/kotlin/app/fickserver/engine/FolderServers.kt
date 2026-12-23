@@ -18,21 +18,43 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
+import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.OutputStream
+import java.util.Collections
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 @Serializable
-private class Listing(val path: String, val canUpload: Boolean, val canDelete: Boolean, val items: List<Item>)
+private class Listing(
+    val path: String, val canUpload: Boolean, val canDelete: Boolean, val items: List<Item>,
+    /** Besökare ser inte vad som finns, de kan bara lämna in. */
+    val hidden: Boolean = false,
+    val free: Long? = null,
+    /** Det fanns fler träffar än som fick plats. */
+    val more: Boolean = false,
+)
 
 @Serializable
-private class Item(val name: String, val dir: Boolean, val size: Long, val modified: Long, val kind: String)
+private class Item(
+    val name: String, val dir: Boolean, val size: Long, val modified: Long, val kind: String,
+    /** Mappen den ligger i. Finns bara i sökresultat. */
+    val folder: String? = null,
+)
+
+private fun itemOf(entry: Entry, folder: String? = null) = Item(entry.name, entry.isDir, entry.size, entry.modified, kindOf(entry), folder)
+private val folderOrder = compareByDescending<Entry> { it.isDir }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
 
 private fun kindOf(entry: Entry) = if (entry.isDir) "folder" else when (contentTypeOf(entry.name).contentType) {
     "image" -> "image"
@@ -48,19 +70,59 @@ private fun ApplicationCall.urlPath() = cleanPath(parameters.getAll("path").orEm
 
 private suspend fun ApplicationCall.notFound() = respondText("Filen finns inte", status = HttpStatusCode.NotFound)
 
+private suspend fun ApplicationCall.refuse(text: String) = respondText(text, status = HttpStatusCode.Forbidden)
+
 private fun Route.listing(env: ServerEnv, include: (Entry) -> Boolean) = get("/api/list") {
     val path = call.queryPath()
-    val entries = withContext(Dispatchers.IO) {
-        if (env.files.stat(path)?.isDir == true) env.files.list(path) else null
-    } ?: return@get call.notFound()
-    val items = entries.filter { !it.name.startsWith(".") && include(it) }
-        .sortedWith(compareByDescending<Entry> { it.isDir }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-        .map { Item(it.name, it.isDir, it.size, it.modified, kindOf(it)) }
-    val body = Listing(path, env.config.allowUpload, env.config.allowDelete, items)
+    val hidden = env.config.onlyReceive
+    val body = withContext(Dispatchers.IO) {
+        val entries = try {
+            if (hidden) emptyList() else env.files.list(path)
+        } catch (_: FileNotFoundException) {
+            return@withContext null
+        }
+        val items = entries.filter { !it.name.startsWith(".") && include(it) }.sortedWith(folderOrder).map { itemOf(it) }
+        val free = if (env.config.allowUpload) env.files.free() else null
+        json.encodeToString(Listing.serializer(), Listing(if (hidden) "" else path, env.config.allowUpload, env.config.allowDelete && !hidden, items, hidden, free))
+    }
+    if (body == null) call.notFound() else call.respondJson(body)
+}
+
+private const val MAX_FOUND = 500
+private const val MAX_SEARCH_TIME = 8_000L
+
+/** Letar i mappen och alla mappar under den. Alla ord måste finnas i namnet. */
+private fun Route.search(env: ServerEnv, include: (Entry) -> Boolean) = get("/api/search") {
+    if (env.config.onlyReceive) return@get call.refuse(HIDDEN)
+    val start = call.queryPath()
+    val words = call.request.queryParameters["q"].orEmpty().trim().split(' ').filter { it.isNotEmpty() }.take(10)
+    val found = ArrayList<Item>()
+    var more = false
+    if (words.isNotEmpty()) withContext(Dispatchers.IO) {
+        val until = System.currentTimeMillis() + MAX_SEARCH_TIME
+        val queue = ArrayDeque(listOf(start))
+        while (queue.isNotEmpty() && !more) {
+            ensureActive()
+            val folder = queue.removeFirst()
+            val entries = try {
+                env.files.list(folder)
+            } catch (_: IOException) {
+                continue
+            }
+            for (entry in entries.sortedWith(folderOrder)) {
+                if (entry.name.startsWith(".") || !include(entry)) continue
+                if (entry.isDir) queue += childPath(folder, entry.name)
+                if (words.all { entry.name.contains(it, ignoreCase = true) }) found += itemOf(entry, folder)
+            }
+            more = found.size > MAX_FOUND || System.currentTimeMillis() > until
+        }
+    }
+    val body = Listing(start, env.config.allowUpload, env.config.allowDelete, found.take(MAX_FOUND), more = more)
     call.respondJson(json.encodeToString(Listing.serializer(), body))
 }
 
 private fun Route.fileDownload(env: ServerEnv) = get("/fil/{path...}") {
+    if (env.config.onlyReceive) return@get call.refuse(HIDDEN)
     val path = call.urlPath()
     val entry = withContext(Dispatchers.IO) { env.files.stat(path) }
     if (entry == null || entry.isDir) return@get call.notFound()
@@ -74,40 +136,65 @@ private fun Route.fileDownload(env: ServerEnv) = get("/fil/{path...}") {
     call.respondFile(env.files, path, entry, download)
 }
 
+private const val HIDDEN = "Här kan du bara lämna in filer"
+private const val UPLOAD_OFF = "Uppladdning är avstängd"
+private const val DELETE_OFF = "Ändringar är avstängda"
+
 internal fun Route.filesRoutes(env: ServerEnv) {
     val storage = env.files
+    val uploads = Uploads(storage)
     get("/") { call.respondPage("files.html") }
     listing(env) { true }
+    search(env) { true }
     fileDownload(env)
+    thumbnails(env)
 
     get("/zip") {
+        if (env.config.onlyReceive) return@get call.refuse(HIDDEN)
         val path = call.queryPath()
         val folder = withContext(Dispatchers.IO) { storage.stat(path) }
         if (folder?.isDir != true) return@get call.notFound()
+        // Med ett eller flera "fil" blir det bara de valda, annars hela mappen.
+        val chosen = call.request.queryParameters.getAll("fil")?.map { fileName(cleanPath(it)) }?.toSet()
         val name = if (path.isEmpty()) "Filer" else fileName(path)
-        env.log.add(call.client, "hämtade mappen $name som zip")
+        env.log.add(call.client, if (chosen == null) "hämtade mappen $name som zip" else "hämtade ${chosen.size} valda som zip")
         call.response.header(HttpHeaders.ContentDisposition, "attachment; filename*=UTF-8''${name.encodeURLPathPart()}.zip")
-        call.respondOutputStream(ContentType.Application.Zip) {
-            ZipOutputStream(this).use { zip ->
-                zip.setLevel(Deflater.BEST_SPEED)
-                addToZip(zip, storage, path, "")
-            }
-        }
+        call.respondOutputStream(ContentType.Application.Zip) { zipTo(this, storage, path, chosen) }
+    }
+
+    get("/api/upload") {
+        if (!env.config.allowUpload) return@get call.refuse(UPLOAD_OFF)
+        val folder = call.uploadFolder(env)
+        val key = call.uploadKey() ?: return@get call.respondText("Felaktigt id", status = HttpStatusCode.BadRequest)
+        val done = uploads.isDone(folder, key)
+        val received = if (done) 0 else withContext(Dispatchers.IO) { uploads.received(folder, key) }
+        call.respondJson("""{"received":$received,"done":$done}""")
     }
 
     put("/api/upload") {
         if (call.rejectForeign()) return@put
-        if (!env.config.allowUpload) return@put call.respondText("Uppladdning är avstängd", status = HttpStatusCode.Forbidden)
-        val folder = call.queryPath()
-        val wanted = safeFileName(call.request.queryParameters["name"].orEmpty())
+        if (!env.config.allowUpload) return@put call.refuse(UPLOAD_OFF)
+        val folder = call.uploadFolder(env)
+        val name = safeFileName(call.request.queryParameters["name"].orEmpty())
             ?: return@put call.respondText("Filen saknar namn", status = HttpStatusCode.BadRequest)
-        val problem = receiveFile(call, storage, folder, wanted) { env.log.add(call.client, "laddade upp $it") }
-        if (problem == null) call.respondJson("{}") else call.respondText(problem, status = HttpStatusCode.InsufficientStorage)
+        val length = call.request.contentLength()
+        val offset = call.request.queryParameters["offset"]?.toLongOrNull() ?: 0
+        val total = call.request.queryParameters["total"]?.toLongOrNull() ?: length
+        val result = uploads.receive(folder, name, call.uploadKey(), offset, length, total, call.receiveChannel())
+        when (result) {
+            is Uploads.Result.Done -> {
+                env.log.add(call.client, "laddade upp ${result.name}")
+                call.respondJson(json.encodeToString(Saved.serializer(), Saved(result.name)))
+            }
+            // Besökaren frågar då hur mycket som kom fram och skickar resten.
+            Uploads.Result.Partial -> call.respondText("Allt har inte kommit fram", status = HttpStatusCode.Conflict)
+            Uploads.Result.Failed -> call.respondText("Filen kunde inte sparas. Är telefonens lagring full?", status = HttpStatusCode.InsufficientStorage)
+        }
     }
 
     post("/api/mkdir") {
         if (call.rejectForeign()) return@post
-        if (!env.config.allowUpload) return@post call.respondText("Uppladdning är avstängd", status = HttpStatusCode.Forbidden)
+        if (!env.config.allowUpload || env.config.onlyReceive) return@post call.refuse(UPLOAD_OFF)
         val name = safeFileName(call.request.queryParameters["name"].orEmpty())
             ?: return@post call.respondText("Mappen saknar namn", status = HttpStatusCode.BadRequest)
         val path = childPath(call.queryPath(), name)
@@ -116,14 +203,41 @@ internal fun Route.filesRoutes(env: ServerEnv) {
 
     post("/api/delete") {
         if (call.rejectForeign()) return@post
-        if (!env.config.allowDelete) return@post call.respondText("Borttagning är avstängd", status = HttpStatusCode.Forbidden)
+        if (!env.config.allowDelete || env.config.onlyReceive) return@post call.refuse(DELETE_OFF)
         val path = call.queryPath()
         change(call, "Det gick inte att ta bort") {
             storage.delete(path)
             env.log.add(call.client, "tog bort ${fileName(path)}")
         }
     }
+
+    // Byter namn med "name" eller flyttar till mappen "to".
+    post("/api/move") {
+        if (call.rejectForeign()) return@post
+        if (!env.config.allowDelete || env.config.onlyReceive) return@post call.refuse(DELETE_OFF)
+        val path = call.queryPath()
+        val folder = call.request.queryParameters["to"]?.let(::cleanPath) ?: parentPath(path)
+        val name = safeFileName(call.request.queryParameters["name"] ?: fileName(path))
+            ?: return@post call.respondText("Namnet går inte att använda", status = HttpStatusCode.BadRequest)
+        val target = childPath(folder, name)
+        if (path.isEmpty() || "$folder/".startsWith("$path/")) {
+            return@post call.respondText("En mapp kan inte flyttas in i sig själv", status = HttpStatusCode.Conflict)
+        }
+        if (target == path) return@post call.respondJson("{}")
+        change(call, "Det finns redan något som heter så") {
+            storage.rename(path, target)
+            env.log.add(call.client, "flyttade ${fileName(path)} till $target")
+        }
+    }
 }
+
+@Serializable
+private class Saved(val name: String)
+
+private fun ApplicationCall.uploadKey() = request.queryParameters["id"]?.takeIf { it.length in 8..64 && it.all { c -> c in 'a'..'z' || c in '0'..'9' } }
+
+/** I inlämningsläget hamnar allt i den översta mappen, så att ingen kan leta efter mappar. */
+private fun ApplicationCall.uploadFolder(env: ServerEnv) = if (env.config.onlyReceive) "" else queryPath()
 
 private suspend fun change(call: ApplicationCall, problem: String, block: () -> Unit) {
     try {
@@ -135,56 +249,164 @@ private suspend fun change(call: ApplicationCall, problem: String, block: () -> 
     }
 }
 
-/** Tar emot en ny fil under ett ledigt namn. Returnerar en felbeskrivning, eller null om allt gick bra. */
-private suspend fun receiveFile(
-    call: ApplicationCall,
-    storage: Storage,
-    folder: String,
-    wanted: String,
-    done: (String) -> Unit,
-): String? = withContext(Dispatchers.IO) {
-    val name = storage.freeName(folder, wanted)
-    if (!saveBody(call, storage, childPath(folder, name))) return@withContext "Filen kunde inte sparas. Är telefonens lagring full?"
-    done(name)
-    null
+/**
+ * Tar emot filer. De skrivs under ett tillfälligt namn och får sitt riktiga först när allt har kommit fram.
+ * Skickar besökaren med ett id kan en avbruten uppladdning fortsätta där den slutade.
+ */
+internal class Uploads(private val storage: Storage) {
+    sealed interface Result {
+        class Done(val name: String) : Result
+        data object Partial : Result
+        data object Failed : Result
+    }
+
+    private val writers = ConcurrentHashMap<String, Any>()
+    private val cleaned = ConcurrentHashMap.newKeySet<String>()
+
+    // Bryts nätet precis när allt är framme vet inte besökaren om det. Utan minnet skulle filen skickas en gång till.
+    private val finished = Collections.synchronizedMap(object : LinkedHashMap<String, Unit>() {
+        override fun removeEldestEntry(eldest: Map.Entry<String, Unit>) = size > 500
+    })
+
+    fun isDone(folder: String, key: String) = finished.containsKey(childPath(folder, partialName(key)))
+
+    // Två filer med samma namn som blir klara samtidigt ska inte få samma lediga namn.
+    private val naming = Any()
+
+    fun received(folder: String, key: String): Long {
+        val partial = childPath(folder, partialName(key))
+        // Den gamla anslutningen kan hänga kvar efter ett avbrott. Den får inte skriva mer nu.
+        synchronized(this) { writers.remove(partial) }
+        return storage.stat(partial)?.size ?: 0
+    }
+
+    suspend fun receive(
+        folder: String, name: String, key: String?, offset: Long, length: Long?, total: Long?, body: ByteReadChannel,
+    ): Result = withContext(Dispatchers.IO) {
+        if (cleaned.add(folder)) runCatching { storage.dropOldPartials(folder) }
+        val partial = childPath(folder, partialName(key ?: UUID.randomUUID().toString()))
+        val me = Any()
+        var received = offset
+        var keep = false
+        try {
+            val free = storage.free()
+            if (length != null && free != null && length > free) return@withContext Result.Failed
+            synchronized(this@Uploads) { writers[partial] = me }
+            if (offset > 0 && storage.stat(partial)?.size != offset) {
+                keep = true
+                return@withContext Result.Partial
+            }
+            (if (offset > 0) storage.append(partial) else storage.create(partial)).use { out ->
+                val buffer = ByteArray(128 * 1024)
+                while (true) {
+                    val n = try {
+                        body.readAvailable(buffer)
+                    } catch (e: IOException) {
+                        // Besökaren försvann. Det som hann fram sparas om det går att fortsätta.
+                        keep = key != null
+                        throw e
+                    }
+                    if (n < 0) break
+                    synchronized(this@Uploads) {
+                        if (writers[partial] !== me) {
+                            keep = true
+                            throw IOException("En ny anslutning tog över")
+                        }
+                        out.write(buffer, 0, n)
+                    }
+                    received += n
+                }
+            }
+            if (total != null && received != total) {
+                keep = key != null
+                return@withContext Result.Partial
+            }
+            val saved = synchronized(naming) { storage.freeName(folder, name).also { storage.finish(partial, childPath(folder, it)) } }
+            if (key != null) finished[partial] = Unit
+            Result.Done(saved)
+        } catch (e: BadPathException) {
+            throw e
+        } catch (e: CancellationException) {
+            keep = key != null
+            throw e
+        } catch (_: IOException) {
+            if (keep) Result.Partial else Result.Failed
+        } finally {
+            val mine = synchronized(this@Uploads) { writers.remove(partial, me) }
+            if (!keep && mine) withContext(NonCancellable) { runCatching { if (storage.stat(partial) != null) storage.delete(partial) } }
+        }
+    }
 }
 
-/** Skriver anropets innehåll direkt till en fil. Returnerar false om det inte gick, och lämnar då ingen halv fil. */
+/** Skriver anropets innehåll till en fil. Returnerar false om det inte gick, och då är den gamla filen orörd. */
 internal suspend fun saveBody(call: ApplicationCall, storage: Storage, path: String): Boolean {
     val expected = call.request.contentLength()
     val body = call.receiveChannel()
-    var complete = false
-    try {
-        var received = 0L
-        storage.create(path).use { out ->
-            val buffer = ByteArray(64 * 1024)
+    return try {
+        storage.write(path) { out ->
+            var received = 0L
+            val buffer = ByteArray(128 * 1024)
             while (true) {
                 val n = body.readAvailable(buffer)
                 if (n < 0) break
                 out.write(buffer, 0, n)
                 received += n
             }
+            if (expected != null && received != expected) throw IOException("Allt kom inte fram")
         }
-        complete = expected == null || received == expected
-    } catch (e: IOException) {
-        if (e is BadPathException) throw e
-    } finally {
-        if (!complete) withContext(NonCancellable) { runCatching { storage.delete(path) } }
+        true
+    } catch (e: BadPathException) {
+        throw e
+    } catch (_: IOException) {
+        false
     }
-    return complete
 }
 
-private fun addToZip(zip: ZipOutputStream, storage: Storage, path: String, prefix: String) {
-    for (entry in storage.list(path)) {
-        if (entry.name.startsWith(".")) continue
-        val child = childPath(path, entry.name)
-        if (entry.isDir) {
-            zip.putNextEntry(ZipEntry("$prefix${entry.name}/"))
-            zip.closeEntry()
-            addToZip(zip, storage, child, "$prefix${entry.name}/")
-        } else {
-            zip.putNextEntry(ZipEntry(prefix + entry.name).apply { time = entry.modified })
-            storage.open(child).use { it.copyTo(zip, 64 * 1024) }
+/** Format som redan är packade. Att packa dem igen tar lång tid och gör dem inte mindre. */
+private val packedFiles = setOf(
+    "jpg", "jpeg", "png", "gif", "webp", "heic", "avif", "mp4", "m4v", "mov", "mkv", "webm", "avi", "3gp", "mp3", "m4a", "aac", "ogg", "opus", "flac",
+    "zip", "7z", "rar", "gz", "xz", "bz2", "zst", "apk", "jar", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "woff2",
+)
+
+private fun zipTo(output: OutputStream, storage: Storage, path: String, chosen: Set<String>?) {
+    val missing = ArrayList<String>()
+    ZipOutputStream(output.buffered(64 * 1024)).use { zip ->
+        fun add(folder: String, prefix: String, include: (Entry) -> Boolean) {
+            val entries = try {
+                storage.list(folder)
+            } catch (_: IOException) {
+                missing += prefix
+                return
+            }
+            for (entry in entries) {
+                if (entry.name.startsWith(".") || !include(entry)) continue
+                val child = childPath(folder, entry.name)
+                if (entry.isDir) {
+                    zip.putNextEntry(ZipEntry("$prefix${entry.name}/"))
+                    zip.closeEntry()
+                    add(child, "$prefix${entry.name}/") { true }
+                    continue
+                }
+                // Öppnas före posten, så att en fil som inte går att läsa inte förstör resten.
+                val input = try {
+                    storage.open(child)
+                } catch (_: IOException) {
+                    missing += prefix + entry.name
+                    continue
+                }
+                input.use {
+                    val packed = entry.name.substringAfterLast('.', "").lowercase() in packedFiles
+                    zip.setLevel(if (packed) Deflater.NO_COMPRESSION else Deflater.BEST_SPEED)
+                    zip.putNextEntry(ZipEntry(prefix + entry.name).apply { time = entry.modified })
+                    it.copyTo(zip, 64 * 1024)
+                    zip.closeEntry()
+                }
+            }
+        }
+        add(path, "") { chosen == null || it.name in chosen }
+        if (missing.isNotEmpty()) {
+            zip.putNextEntry(ZipEntry("Filer som inte kunde läsas.txt"))
+            zip.write(missing.joinToString("\r\n").toByteArray())
             zip.closeEntry()
         }
     }
@@ -193,17 +415,23 @@ private fun addToZip(zip: ZipOutputStream, storage: Storage, path: String, prefi
 internal fun Route.mediaRoutes(env: ServerEnv) {
     get("/") { call.respondPage("media.html") }
     listing(env) { kindOf(it) != "file" }
+    search(env) { kindOf(it) != "file" }
     fileDownload(env)
-    get("/tumme/{path...}") {
-        val path = call.urlPath()
-        val bytes = withContext(Dispatchers.IO) { env.thumbnail(path) } ?: return@get call.respond(HttpStatusCode.NotFound)
-        call.response.header(HttpHeaders.CacheControl, "private, max-age=86400")
-        call.respondBytes(bytes, ContentType.Image.JPEG)
-    }
+    thumbnails(env)
+}
+
+private fun Route.thumbnails(env: ServerEnv) = get("/tumme/{path...}") {
+    if (env.config.onlyReceive) return@get call.refuse(HIDDEN)
+    val path = call.urlPath()
+    val bytes = withContext(Dispatchers.IO) { env.thumbnail(path) } ?: return@get call.respond(HttpStatusCode.NotFound)
+    // Adressen innehåller bildens datum, så en ändrad bild får en ny adress.
+    call.response.header(HttpHeaders.CacheControl, "private, max-age=2592000")
+    call.respondBytes(bytes, ContentType.Image.JPEG)
 }
 
 internal fun Route.websiteRoutes(env: ServerEnv) {
     val storage = env.files
+    val cache = FileCache(storage)
     get("/{path...}") {
         val path = call.urlPath()
         // Dolda filer, till exempel .git, hör inte hemma på en webbplats.
@@ -217,7 +445,8 @@ internal fun Route.websiteRoutes(env: ServerEnv) {
         when {
             file != null && !file.isDir -> {
                 if (contentTypeOf(file.name).match(ContentType.Text.Html)) env.log.add(call.client, "besökte /$path")
-                call.respondFile(storage, filePath, file, download = false)
+                val asset = withContext(Dispatchers.IO) { cache.get(filePath, file) }
+                if (asset == null) call.respondFile(storage, filePath, file, download = false) else call.respondAsset(asset, "no-cache")
             }
             path.isEmpty() -> {
                 env.log.add(call.client, "besökte startsidan")

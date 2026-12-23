@@ -3,9 +3,21 @@ package app.fickserver.engine
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.FileVisitOption
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.NotDirectoryException
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.EnumSet
+import java.util.UUID
 
 data class Entry(val name: String, val isDir: Boolean, val size: Long, val modified: Long)
 
@@ -15,6 +27,9 @@ data class Entry(val name: String, val isDir: Boolean, val size: Long, val modif
  */
 interface Storage {
     fun stat(path: String): Entry?
+
+    /** Som [stat], men svaret får vara [maxAge] millisekunder gammalt. För sådant som frågas väldigt ofta. */
+    fun peek(path: String, maxAge: Long = 60_000): Entry? = stat(path)
     fun list(path: String): List<Entry>
 
     /** Strömmen ska kunna hoppa framåt snabbt med skip(), annars blir spolning i video långsam. */
@@ -22,9 +37,18 @@ interface Storage {
 
     /** Skapar filen, eller ersätter den om den redan finns. */
     fun create(path: String): OutputStream
+
+    /** Fortsätter sist i en fil som redan finns. */
+    fun append(path: String): OutputStream
     fun mkdir(path: String)
     fun delete(path: String)
     fun rename(from: String, to: String)
+
+    /** Låter en färdig fil ta en annans plats. Den gamla finns kvar tills den nya är på plats. */
+    fun replace(from: String, to: String)
+
+    /** Ledigt utrymme i byte, eller null om det inte går att veta. */
+    fun free(): Long? = null
 }
 
 class BadPathException : IOException("Ogiltig sökväg")
@@ -44,17 +68,67 @@ fun fileName(path: String) = path.substringAfterLast('/')
 fun safeFileName(raw: String): String? {
     val name = raw.replace('\\', '/').substringAfterLast('/')
         .map { if (it.code < 32 || it in ":*?\"<>|") '_' else it }.joinToString("").trim()
-    return name.takeIf { it.isNotEmpty() && it != "." && it != ".." }?.takeLast(200)
+    // Filsystemen räknar byte, och ett å är två och en emoji fyra.
+    var kept = name.takeLast(200)
+    while (kept.toByteArray().size > 200) kept = kept.drop(if (kept[0].isHighSurrogate()) 2 else 1)
+    return kept.takeIf { it.isNotEmpty() && it != "." && it != ".." && !isPartial(it) }
 }
 
 /** "bild.jpg" blir "bild (1).jpg" om namnet är upptaget, så att uppladdningar aldrig skriver över något. */
 fun Storage.freeName(folder: String, name: String): String {
-    if (stat(childPath(folder, name)) == null) return name
+    if (peek(childPath(folder, name)) == null) return name
     val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
-    return generateSequence(1) { it + 1 }
-        .map { "${name.substring(0, dot)} ($it)${name.substring(dot)}" }
-        .first { stat(childPath(folder, it)) == null }
+    fun numbered(n: Int) = "${name.substring(0, dot)} ($n)${name.substring(dot)}"
+    fun taken(n: Int) = peek(childPath(folder, numbered(n))) != null
+    // Kamerans "image.jpg" kan finnas i tusental. Hoppa framåt tills något är ledigt och leta sedan bakåt.
+    var high = 1
+    while (taken(high)) high *= 2
+    var low = high / 2
+    while (high - low > 1) {
+        val middle = (low + high) / 2
+        if (taken(middle)) low = middle else high = middle
+    }
+    return numbered(high)
 }
+
+// ---------- Filer som är på väg in ----------
+
+private const val PARTIAL_START = ".fickserver-"
+private const val PARTIAL_END = ".del"
+
+/** Namnet på en fil medan den tas emot. Den får sitt riktiga namn först när allt har kommit fram. */
+fun partialName(key: String) = "$PARTIAL_START$key$PARTIAL_END"
+fun isPartial(name: String) = name.startsWith(PARTIAL_START) && name.endsWith(PARTIAL_END)
+
+/** Ger en färdig fil sitt riktiga namn. Alla lagringsappar kan inte byta namn, och då får den kopieras. */
+fun Storage.finish(partial: String, target: String) = try {
+    replace(partial, target)
+} catch (e: BadPathException) {
+    throw e
+} catch (_: IOException) {
+    open(partial).use { input -> create(target).use { input.copyTo(it, 64 * 1024) } }
+    delete(partial)
+}
+
+/** Skriver en fil så att den gamla finns kvar, orörd, om något går fel på vägen. */
+inline fun Storage.write(path: String, block: (OutputStream) -> Unit) {
+    val partial = childPath(parentPath(path), partialName(UUID.randomUUID().toString()))
+    try {
+        create(partial).use(block)
+        finish(partial, path)
+    } catch (e: Throwable) {
+        runCatching { delete(partial) }
+        throw e
+    }
+}
+
+/** Tar bort halva filer som ingen har fortsatt på. */
+fun Storage.dropOldPartials(folder: String, now: Long = System.currentTimeMillis(), age: Long = 24 * 3600_000L) {
+    list(folder).filter { !it.isDir && isPartial(it.name) && now - it.modified > age }
+        .forEach { runCatching { delete(childPath(folder, it.name)) } }
+}
+
+// ---------- Vanliga filer ----------
 
 class FileStorage(root: File) : Storage {
     private val root: File = root.apply { mkdirs() }.canonicalFile
@@ -67,15 +141,43 @@ class FileStorage(root: File) : Storage {
         return file
     }
 
-    private fun File.entry() = Entry(name, isDirectory, if (isDirectory) 0 else length(), lastModified())
+    // En enda fråga till filsystemet per fil, i stället för en för varje uppgift.
+    private fun entry(path: Path, facts: BasicFileAttributes) =
+        Entry(path.fileName?.toString().orEmpty(), facts.isDirectory, if (facts.isDirectory) 0 else facts.size(), facts.lastModifiedTime().toMillis())
 
-    override fun stat(path: String) = resolve(path).takeIf { it.exists() }?.entry()
+    override fun stat(path: String): Entry? {
+        val file = resolve(path).toPath()
+        return try {
+            entry(file, Files.readAttributes(file, BasicFileAttributes::class.java))
+        } catch (_: IOException) {
+            null
+        }
+    }
 
-    override fun list(path: String) =
-        resolve(path).listFiles()?.map { it.entry() } ?: throw FileNotFoundException(path)
+    override fun list(path: String): List<Entry> {
+        val folder = resolve(path).toPath()
+        val found = ArrayList<Entry>()
+        try {
+            Files.walkFileTree(folder, EnumSet.of(FileVisitOption.FOLLOW_LINKS), 1, object : SimpleFileVisitor<Path>() {
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (file != folder) found += entry(file, attrs) else throw NotDirectoryException(path)
+                    return FileVisitResult.CONTINUE
+                }
+
+                // En fil kan hinna försvinna medan mappen läses.
+                override fun visitFileFailed(file: Path, e: IOException) = if (file == folder) throw e else FileVisitResult.CONTINUE
+            })
+        } catch (_: NoSuchFileException) {
+            throw FileNotFoundException(path)
+        } catch (_: NotDirectoryException) {
+            throw FileNotFoundException(path)
+        }
+        return found
+    }
 
     override fun open(path: String): InputStream = FileInputStream(resolve(path))
-    override fun create(path: String): OutputStream = resolve(path).outputStream()
+    override fun create(path: String): OutputStream = FileOutputStream(resolve(path))
+    override fun append(path: String): OutputStream = FileOutputStream(resolve(path).also { if (!it.isFile) throw FileNotFoundException(path) }, true)
 
     override fun mkdir(path: String) {
         if (!resolve(path).mkdir()) throw IOException("Mappen kunde inte skapas")
@@ -86,6 +188,14 @@ class FileStorage(root: File) : Storage {
     }
 
     override fun rename(from: String, to: String) {
-        if (from.isEmpty() || !resolve(from).renameTo(resolve(to))) throw IOException("Kunde inte byta namn")
+        val target = resolve(to)
+        // Utan kontrollen skulle Linux tyst skriva över det som redan heter så.
+        if (from.isEmpty() || target.exists() || !resolve(from).renameTo(target)) throw IOException("Kunde inte byta namn")
     }
+
+    override fun replace(from: String, to: String) {
+        Files.move(resolve(from).toPath(), resolve(to).toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    override fun free(): Long = root.usableSpace
 }
