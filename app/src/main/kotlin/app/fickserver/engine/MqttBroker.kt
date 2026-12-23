@@ -15,6 +15,9 @@ private const val MAX_PACKET = 1024 * 1024
 private const val MAX_CLIENTS = 100
 private const val MAX_FILTERS = 5_000
 
+/** Trädet gås igenom nivå för nivå, så ett ämne med tusentals snedstreck skulle göra slut på stacken. */
+private fun isTooDeep(topic: String) = topic.count { it == '/' } > 100
+
 /**
  * En MQTT 3.1.1-server för smarta hem. Klarar QoS 0 och 1, sparade meddelanden, jokertecken och
  * testamenten. Prenumerationer med QoS 2 får QoS 1, vilket standarden tillåter.
@@ -128,6 +131,7 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
             if (flags and 4 != 0) {
                 val topic = body.text()
                 val payload = body.binary()
+                if (isTooDeep(topic)) return refuse(2)
                 will = { publish(topic, payload, (flags shr 3) and 3, flags and 32 != 0) }
             }
             if (flags and 128 != 0) body.text()
@@ -161,7 +165,7 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
                 3 -> {
                     val qos = (packet.flags shr 1) and 3
                     val topic = body.text()
-                    if (topic.isEmpty() || '#' in topic || '+' in topic) return false
+                    if (topic.isEmpty() || '#' in topic || '+' in topic || isTooDeep(topic)) return false
                     val packetId = if (qos > 0) body.short() else 0
                     publish(topic, body.rest(), minOf(qos, 1), packet.flags and 1 != 0)
                     if (qos == 1) enqueue(ack(0x40, packetId))
@@ -173,7 +177,7 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
                     val packetId = body.short()
                     val granted = ArrayList<Pair<String, Int>>()
                     while (body.hasMore) granted += body.text() to minOf(body.byte(), 1)
-                    if (filters.size + granted.size > MAX_FILTERS) return false
+                    if (filters.size + granted.size > MAX_FILTERS || granted.any { isTooDeep(it.first) }) return false
                     granted.forEach { (filter, qos) ->
                         filters += filter
                         subscriptions.add(filter, this, qos)

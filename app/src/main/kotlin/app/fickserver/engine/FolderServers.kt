@@ -184,7 +184,8 @@ internal fun Route.filesRoutes(env: ServerEnv) {
         when (result) {
             is Uploads.Result.Done -> {
                 env.log.add(call.client, "laddade upp ${result.name}")
-                call.respondJson(json.encodeToString(Saved.serializer(), Saved(result.name)))
+                // I inlämningsläget skulle "cv (1).pdf" avslöja att det redan finns en cv.pdf.
+                call.respondJson(json.encodeToString(Saved.serializer(), Saved(if (env.config.onlyReceive) name else result.name)))
             }
             // Besökaren frågar då hur mycket som kom fram och skickar resten.
             Uploads.Result.Partial -> call.respondText("Allt har inte kommit fram", status = HttpStatusCode.Conflict)
@@ -264,14 +265,13 @@ internal class Uploads(private val storage: Storage) {
     private val cleaned = ConcurrentHashMap.newKeySet<String>()
 
     // Bryts nätet precis när allt är framme vet inte besökaren om det. Utan minnet skulle filen skickas en gång till.
-    private val finished = Collections.synchronizedMap(object : LinkedHashMap<String, Unit>() {
-        override fun removeEldestEntry(eldest: Map.Entry<String, Unit>) = size > 500
+    private val finished = Collections.synchronizedMap(object : LinkedHashMap<String, String>() {
+        override fun removeEldestEntry(eldest: Map.Entry<String, String>) = size > 500
     })
 
-    fun isDone(folder: String, key: String) = finished.containsKey(childPath(folder, partialName(key)))
+    private val finishing = Any()
 
-    // Två filer med samma namn som blir klara samtidigt ska inte få samma lediga namn.
-    private val naming = Any()
+    fun isDone(folder: String, key: String) = finished.containsKey(childPath(folder, partialName(key)))
 
     fun received(folder: String, key: String): Long {
         val partial = childPath(folder, partialName(key))
@@ -321,9 +321,17 @@ internal class Uploads(private val storage: Storage) {
                 keep = key != null
                 return@withContext Result.Partial
             }
-            val saved = synchronized(naming) { storage.freeName(folder, name).also { storage.finish(partial, childPath(folder, it)) } }
-            if (key != null) finished[partial] = Unit
-            Result.Done(saved)
+            synchronized(finishing) {
+                // En tidigare anslutning kan ha hunnit få filen på plats medan den här väntade.
+                finished[partial]?.let { return@withContext Result.Done(it) }
+                if (writers[partial] !== me) {
+                    keep = true
+                    return@withContext Result.Partial
+                }
+                val saved = storage.finishNew(partial, folder, name)
+                if (key != null) finished[partial] = saved
+                Result.Done(saved)
+            }
         } catch (e: BadPathException) {
             throw e
         } catch (e: CancellationException) {
@@ -370,7 +378,10 @@ private val packedFiles = setOf(
 
 private fun zipTo(output: OutputStream, storage: Storage, path: String, chosen: Set<String>?) {
     val missing = ArrayList<String>()
-    ZipOutputStream(output.buffered(64 * 1024)).use { zip ->
+    // Stängs bara när allt har gått bra. Annars skulle en avbruten zip-fil få ett giltigt slut och se hel ut.
+    val zip = ZipOutputStream(output.buffered(64 * 1024))
+    run {
+        val buffer = ByteArray(64 * 1024)
         fun add(folder: String, prefix: String, include: (Entry) -> Boolean) {
             val entries = try {
                 storage.list(folder)
@@ -398,7 +409,16 @@ private fun zipTo(output: OutputStream, storage: Storage, path: String, chosen: 
                     val packed = entry.name.substringAfterLast('.', "").lowercase() in packedFiles
                     zip.setLevel(if (packed) Deflater.NO_COMPRESSION else Deflater.BEST_SPEED)
                     zip.putNextEntry(ZipEntry(prefix + entry.name).apply { time = entry.modified })
-                    it.copyTo(zip, 64 * 1024)
+                    while (true) {
+                        val n = try {
+                            it.read(buffer)
+                        } catch (_: IOException) {
+                            missing += "$prefix${entry.name} (bara början kom med)"
+                            break
+                        }
+                        if (n < 0) break
+                        zip.write(buffer, 0, n)
+                    }
                     zip.closeEntry()
                 }
             }
@@ -410,6 +430,7 @@ private fun zipTo(output: OutputStream, storage: Storage, path: String, chosen: 
             zip.closeEntry()
         }
     }
+    zip.close()
 }
 
 internal fun Route.mediaRoutes(env: ServerEnv) {

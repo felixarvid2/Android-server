@@ -147,7 +147,8 @@ private suspend fun ApplicationCall.soapError(code: Int, text: String) = envelop
     HttpStatusCode.InternalServerError,
 )
 
-private fun onTv(entry: Entry) = !entry.name.startsWith(".") && (entry.isDir || contentTypeOf(entry.name).contentType in setOf("image", "video", "audio"))
+/** Svg-bilder kan innehålla program som körs i webbläsaren, så de lämnas inte ut här. */
+private fun onTv(entry: Entry) = !entry.name.startsWith(".") && (entry.isDir || contentTypeOf(entry.name).let { it.contentType in setOf("image", "video", "audio") && it.contentSubtype != "svg+xml" })
 
 /** Mappar och filer får sin sökväg som id. Den kodas, för en del apparater klarar inte å, ä och ö i ett id. */
 private fun idOf(path: String) = if (path.isEmpty()) "0" else "m" + Base64.getUrlEncoder().withoutPadding().encodeToString(path.toByteArray())

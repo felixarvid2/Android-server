@@ -22,7 +22,8 @@ internal class JsonStore(private val file: File?) {
 
         fun put(id: String, value: JsonObject) {
             map[id] = value
-            id.toLongOrNull()?.let { if (it > lastId) lastId = it }
+            // Ett påhittat jättetal får inte göra slut på numren.
+            id.toLongOrNull()?.let { if (it > lastId && it < 1_000_000_000_000_000) lastId = it }
             text = null
         }
     }

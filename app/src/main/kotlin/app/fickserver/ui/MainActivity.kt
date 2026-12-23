@@ -42,9 +42,11 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,6 +67,8 @@ import app.fickserver.service.PhoneAddresses
 import app.fickserver.service.ProgramState
 import app.fickserver.service.PublicState
 import app.fickserver.service.ServerState
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,6 +87,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun receive(intent: Intent) {
+        // Öppnas appen från listan över senaste appar kommer den gamla delningen med en gång till.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         app.incoming.value = Incoming.from(intent) ?: return
     }
 }
@@ -157,10 +163,22 @@ private fun Main() {
             }
             val incoming by app.incoming.collectAsStateWithLifecycle()
             incoming?.let { files ->
-                ShareSheet(files, { app.incoming.value = null }) { type ->
-                    screen = type.id
-                    if (!app.servers.states.value.getValue(type).active) toggle(type)
+                val context = LocalContext.current
+                val done = { result: Incoming.Progress.Done ->
+                    if (result.added < files.count) Toast.makeText(context, "${result.added} av ${files.count} kunde läggas till", Toast.LENGTH_LONG).show()
+                    if (result.added > 0) {
+                        screen = result.type.id
+                        if (!app.servers.states.value.getValue(result.type).active) toggle(result.type)
+                    }
                 }
+                // Stängs rutan mitt i en stor kopia fortsätter den, och servern startar när den är klar.
+                var hidden by remember(files) { mutableStateOf(false) }
+                if (hidden) LaunchedEffect(files) {
+                    done(files.progress.filterIsInstance<Incoming.Progress.Done>().first())
+                    app.incoming.compareAndSet(files, null)
+                } else ShareSheet(files, {
+                    if (files.progress.value is Incoming.Progress.Copying) hidden = true else app.incoming.compareAndSet(files, null)
+                }, done)
             }
             val background = MaterialTheme.colorScheme.background
             Box(Modifier.fillMaxSize(), Alignment.BottomCenter) { Spacer(

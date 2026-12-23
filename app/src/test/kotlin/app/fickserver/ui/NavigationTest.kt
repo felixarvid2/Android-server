@@ -90,7 +90,7 @@ class NavigationTest {
         compose.activity.app.incoming.value = Incoming.from(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Handla mjölk\nJa"))
         compose.waitForIdle()
         compose.onNodeWithText("Dela texten").assertExists()
-        compose.onNodeWithText("Går att hämta från vilken webbläsare som helst").performClick()
+        compose.onNodeWithText("Blir en textfil").performClick()
         compose.waitUntil(5_000) { File(folder, "Handla mjölk.txt").exists() }
         assertEquals("Handla mjölk\nJa", File(folder, "Handla mjölk.txt").readText())
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Så ansluter du").fetchSemanticsNodes().isNotEmpty() }

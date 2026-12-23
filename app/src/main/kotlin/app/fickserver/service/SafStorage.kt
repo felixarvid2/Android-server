@@ -40,7 +40,7 @@ class SafStorage(context: Context, private val tree: Uri, private val clock: () 
 
     override fun stat(path: String): Entry? = access {
         val id = if (path.isEmpty()) rootId else folders[parentPath(path)]?.items?.get(fileName(path))?.id
-        val entry = id?.let { query(document(it)).firstOrNull()?.entry }
+        val entry = id?.let(::queryOne)
         when {
             path.isEmpty() -> (entry ?: throw FileNotFoundException("Mappen")).copy(isDir = true)
             // Ett sparat id kan peka på en fil som bytt namn sedan dess.
@@ -58,8 +58,13 @@ class SafStorage(context: Context, private val tree: Uri, private val clock: () 
 
     override fun list(path: String): List<Entry> = access { read(path).items.values.map { it.entry } }
 
-    override fun open(path: String): InputStream =
-        access { resolver.openInputStream(uri(path)) } ?: throw FileNotFoundException(path)
+    override fun open(path: String): InputStream = try {
+        access { resolver.openInputStream(uri(path)) }
+    } catch (_: FileNotFoundException) {
+        // Filen kan ha tagits bort och lagts dit igen med ett nytt id.
+        folders.remove(parentPath(path))
+        access { resolver.openInputStream(uri(path)) }
+    } ?: throw FileNotFoundException(path)
 
     override fun create(path: String): OutputStream = access {
         // En neutral filtyp gör att Android inte lägger till en egen filändelse.
@@ -155,12 +160,32 @@ class SafStorage(context: Context, private val tree: Uri, private val clock: () 
     private fun read(path: String): Folder {
         val id = if (path.isEmpty()) rootId else (find(path)?.takeIf { it.entry.isDir } ?: throw FileNotFoundException(path)).id
         val now = clock()
-        val found = query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id))
-        val items = ConcurrentHashMap<String, Known>(found.size * 2)
-        found.forEach { items[it.entry.name] = it }
-        if (folders.size > MAX_FOLDERS) folders.clear()
-        return Folder(now, items).also { folders[path] = it }
+        val reading = Reading(path)
+        synchronized(readings) { readings += reading }
+        try {
+            val found = query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id))
+            val items = ConcurrentHashMap<String, Known>(found.size * 2)
+            found.forEach { items[it.entry.name] = it }
+            return synchronized(readings) {
+                reading.changes.forEach { (name, known) -> if (known != null) items[name] = known else items.remove(name) }
+                if (folders.size > MAX_FOLDERS) folders.clear()
+                Folder(now, items).also { if (!reading.gone) folders[path] = it }
+            }
+        } finally {
+            synchronized(readings) { readings -= reading }
+        }
     }
+
+    /**
+     * En mapp som läses just nu. Det tar tid, och svaret kan vara äldre än det som andra hinner ändra under tiden.
+     * Ändringarna samlas här och förs in efteråt, annars skulle en fil på väg in kunna se ut att saknas.
+     */
+    private class Reading(val path: String) {
+        val changes = ArrayList<Pair<String, Known?>>()
+        var gone = false
+    }
+
+    private val readings = HashSet<Reading>()
 
     private fun make(path: String, type: String): Uri {
         val name = fileName(path)
@@ -171,12 +196,30 @@ class SafStorage(context: Context, private val tree: Uri, private val clock: () 
     }
 
     private fun remember(path: String, known: Known) {
-        folders[parentPath(path)]?.items?.put(fileName(path), known)
+        synchronized(readings) {
+            folders[parentPath(path)]?.items?.put(fileName(path), known)
+            readings.forEach { if (it.path == parentPath(path)) it.changes += fileName(path) to known }
+        }
     }
 
     private fun forget(path: String) {
-        folders[parentPath(path)]?.items?.remove(fileName(path))
-        folders.keys.removeAll { it == path || it.startsWith("$path/") }
+        synchronized(readings) {
+            folders[parentPath(path)]?.items?.remove(fileName(path))
+            folders.keys.removeAll { it == path || it.startsWith("$path/") }
+            readings.forEach {
+                if (it.path == parentPath(path)) it.changes += fileName(path) to null
+                if (it.path == path || it.path.startsWith("$path/")) it.gone = true
+            }
+        }
+    }
+
+    /** Null om filen inte finns längre. */
+    private fun queryOne(id: String): Entry? = try {
+        query(document(id)).firstOrNull()?.entry
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: FileNotFoundException) {
+        null
     }
 
     private fun query(uri: Uri): List<Known> = buildList {

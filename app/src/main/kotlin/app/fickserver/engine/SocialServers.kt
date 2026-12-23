@@ -195,7 +195,10 @@ private const val HOOK_LIST = "/api/anrop"
 private const val MAX_HOOK = 64 * 1024L
 
 /** Den som skickar en webhook kan sällan ange en kod, så allt utom listan med anrop är öppet. */
-internal fun isHook(call: ApplicationCall) = call.request.path() != "/" && call.request.path() != HOOK_LIST
+internal fun isHook(call: ApplicationCall): Boolean {
+    val path = call.pathParts?.filter { it.isNotEmpty() }?.joinToString("/", "/") ?: return false
+    return path != "/" && path != HOOK_LIST
+}
 
 internal fun Route.webhookRoutes(env: ServerEnv) {
     val hooks = ArrayDeque<Hook>()

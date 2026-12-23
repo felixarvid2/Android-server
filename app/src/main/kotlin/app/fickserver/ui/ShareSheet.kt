@@ -2,7 +2,6 @@ package app.fickserver.ui
 
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,23 +14,30 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.fickserver.R
 import app.fickserver.app
 import app.fickserver.engine.ServerType
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /** Filer eller text som en annan app har delat hit. */
 class Incoming(val files: List<Uri>, val text: String?, val pictures: Boolean) {
+    sealed interface Progress {
+        data object Waiting : Progress
+        data class Copying(val type: ServerType) : Progress
+        data class Done(val type: ServerType, val added: Int) : Progress
+    }
+
+    val progress = MutableStateFlow<Progress>(Progress.Waiting)
+    val count get() = if (text != null) 1 else files.size
+
     companion object {
         fun from(intent: Intent): Incoming? {
             val files = when (intent.action) {
@@ -48,23 +54,18 @@ class Incoming(val files: List<Uri>, val text: String?, val pictures: Boolean) {
     }
 }
 
+/** Rutan där man väljer hur det delade ska visas. [onDone] anropas när kopian är klar. */
 @Composable
-fun ShareSheet(incoming: Incoming, onDismiss: () -> Unit, onDone: (ServerType) -> Unit) = Sheet(onDismiss) { close ->
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var copying by remember { mutableStateOf<ServerType?>(null) }
-    ShareContent(incoming, copying) { type ->
-        if (copying != null) return@ShareContent
-        copying = type
-        scope.launch {
-            val servers = context.app.servers
-            val wanted = if (incoming.text != null) 1 else incoming.files.size
-            val added = if (incoming.text != null) (if (servers.addText(type, incoming.text)) 1 else 0) else servers.addFiles(type, incoming.files)
-            if (added < wanted) Toast.makeText(context, "$added av $wanted kunde läggas till", Toast.LENGTH_LONG).show()
-            if (added > 0) onDone(type)
+fun ShareSheet(incoming: Incoming, onDismiss: () -> Unit, onDone: (Incoming.Progress.Done) -> Unit) = Sheet(onDismiss) { close ->
+    val servers = LocalContext.current.app.servers
+    val progress by incoming.progress.collectAsStateWithLifecycle()
+    LaunchedEffect(progress) {
+        (progress as? Incoming.Progress.Done)?.let {
+            onDone(it)
             close()
         }
     }
+    ShareContent(incoming, (progress as? Incoming.Progress.Copying)?.type) { type -> servers.receive(type, incoming) }
 }
 
 @Composable

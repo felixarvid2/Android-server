@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -75,9 +76,10 @@ fun HelpScreen(insets: PaddingValues, onBack: () -> Unit) {
         },
     ) {
         if (Build.VERSION.SDK_INT >= 33) Section("Snabbknapp") {
+            val name = stringResource(R.string.app_name)
             ActionRow(R.drawable.ic_bolt, "Lägg till i telefonens panel", "Starta och stoppa utan att öppna appen. Knappen minns vad som var igång senast.") {
                 context.getSystemService<StatusBarManager>()?.requestAddTileService(
-                    ComponentName(context, ServerTile::class.java), context.getString(R.string.app_name),
+                    ComponentName(context, ServerTile::class.java), name,
                     Icon.createWithResource(context, R.drawable.ic_notification), context.mainExecutor,
                 ) { if (it == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) Toast.makeText(context, "Knappen finns redan i panelen", Toast.LENGTH_SHORT).show() }
             }

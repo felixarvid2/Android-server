@@ -345,16 +345,18 @@ class ProgramManager(private val context: Context, private val settings: Setting
             val code = process.waitFor()
             if (instances[program.id]?.process === process && state(program.id) is ProgramState.Running) {
                 Log.w(TAG, "${program.id} avslutades med $code")
+                // Användaren kan trycka på stopp precis nu, och det ska alltid vinna.
+                fun change(new: ProgramState) = state.update { if (it[program.id] is ProgramState.Running) it + (program.id to new) else it }
                 if (mayRestart(program.id)) {
                     log(program.id).add(program.name, "stannade och startades om")
-                    set(program.id, ProgramState.Starting)
+                    change(ProgramState.Starting)
                     scope.launch {
                         lock(program.id).withLock { close(program.id) }
                         delay(2_000)
                         sync(program.id)
                     }
                 } else {
-                    set(program.id, ProgramState.Failed("Programmet stannar hela tiden. Se vad det skrev längre ner."))
+                    change(ProgramState.Failed("Programmet stannar hela tiden. Se vad det skrev längre ner."))
                     sync(program.id)
                 }
             }

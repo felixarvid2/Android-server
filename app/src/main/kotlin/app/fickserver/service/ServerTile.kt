@@ -1,5 +1,6 @@
 package app.fickserver.service
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
@@ -22,7 +23,8 @@ class ServerTile : TileService() {
     private var watcher: Job? = null
 
     /** Det som startas. Kamera, ljud och skärm kräver att appen är öppen. */
-    private fun next(): Set<ServerType> = app.settings.last.filterNot { it.needsScreen }.toSet().ifEmpty { setOf(ServerType.FILES) }
+    private fun next(): Set<ServerType> = app.settings.last.filterNot { it.needsScreen }.toSet()
+        .ifEmpty { if (app.settings.lastPrograms.isEmpty()) setOf(ServerType.FILES) else emptySet() }
 
     override fun onStartListening() {
         watcher?.cancel()
@@ -39,7 +41,7 @@ class ServerTile : TileService() {
         val tile = qsTile ?: return
         tile.state = if (running > 0) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= 29) tile.subtitle = when (running) {
-            0 -> next().singleOrNull()?.info?.name ?: "${next().size} servrar"
+            0 -> (next().map { it.info.name } + app.settings.lastPrograms.mapNotNull { app.settings.program(it)?.name }).let { it.singleOrNull() ?: "${it.size} servrar" }
             1 -> "1 igång"
             else -> "$running igång"
         }
@@ -52,13 +54,17 @@ class ServerTile : TileService() {
             app.programs.stopAll()
         } else unlockAndRun {
             // Den som har hittat telefonen ska inte kunna dela ut filerna i den.
-            next().forEach { app.servers.start(it) }
-            if (next().any { app.servers.states.value.getValue(it) is ServerState.Failed }) openApp()
+            val servers = next()
+            val programs = app.settings.lastPrograms
+            servers.forEach { app.servers.start(it) }
+            programs.forEach { app.programs.start(it) }
+            if (servers.any { app.servers.states.value.getValue(it) is ServerState.Failed }) openApp()
         }
     }
 
     /** Android kan säga nej till att starta i bakgrunden, och då får appen visa varför. */
     @Suppress("DEPRECATION")
+    @SuppressLint("StartActivityAndCollapseDeprecated") // Den nya varianten finns först i Android 14.
     private fun openApp() {
         val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(this, 2, intent, PendingIntent.FLAG_IMMUTABLE))

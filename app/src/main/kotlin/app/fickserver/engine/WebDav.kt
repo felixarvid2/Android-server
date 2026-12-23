@@ -137,15 +137,36 @@ private class WebDavCall(private val env: ServerEnv, private val storage: Storag
         if (target.isEmpty() || target == path || target.startsWith("$path/")) return answer(HttpStatusCode.Forbidden)
         val existing = io { storage.stat(target) }
         // Målet får inte vara en mapp som källan ligger i, för då försvinner även källan.
-        if (path.startsWith("$target/")) return answer(HttpStatusCode.Forbidden)
+        if (path.startsWith("$target/", ignoreCase = true)) return answer(HttpStatusCode.Forbidden)
         if (existing != null) {
             if (call.request.header("Overwrite") == "F") return answer(HttpStatusCode.PreconditionFailed)
             if (!env.config.allowDelete) return answer(HttpStatusCode.Forbidden)
-            io { storage.delete(target) }
         }
-        io { if (copy) copy(source, path, target) else storage.rename(path, target) }
+        io {
+            when {
+                existing == null -> place(copy, source, target)
+                // Bara stora och små bokstäver skiljer, så målet är filen själv.
+                storage.isSame(path, target) -> if (copy) throw IOException("Källa och mål är samma fil") else storage.rename(path, target)
+                !source.isDir && !existing.isDir -> if (copy) place(true, source, target) else storage.replace(path, target)
+                else -> {
+                    // Det gamla flyttas undan och tas bort först när det nya är på plats.
+                    val aside = childPath(parentPath(target), partialName(UUID.randomUUID().toString()))
+                    storage.rename(target, aside)
+                    try {
+                        place(copy, source, target)
+                    } catch (e: IOException) {
+                        runCatching { if (storage.stat(target) != null) storage.delete(target) }
+                        storage.rename(aside, target)
+                        throw e
+                    }
+                    storage.delete(aside)
+                }
+            }
+        }
         answer(if (existing == null) HttpStatusCode.Created else HttpStatusCode.NoContent)
     }
+
+    private fun place(copy: Boolean, source: Entry, target: String) = if (copy) copy(source, path, target) else storage.rename(path, target)
 
     private fun copy(source: Entry, from: String, to: String) {
         if (!source.isDir) return storage.open(from).use { input -> storage.write(to) { input.copyTo(it, 64 * 1024) } }

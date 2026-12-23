@@ -5,7 +5,9 @@ import io.ktor.http.Cookie
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.URLDecodeException
 import io.ktor.http.content.OutgoingContent
+import io.ktor.http.decodeURLPart
 import io.ktor.http.defaultForFilePath
 import io.ktor.http.encodeURLPathPart
 import io.ktor.http.headersOf
@@ -96,10 +98,10 @@ internal fun startHttp(
             maxFrameSize = 64 * 1024
         }
         intercept(ApplicationCallPipeline.Plugins) {
-            env.log.seen(call.client)
+            val asset = isPublicAsset(call)
+            if (!asset) env.log.seen(call.client)
             call.response.header("X-Content-Type-Options", "nosniff")
             call.response.header("Referrer-Policy", "same-origin")
-            val asset = call.request.path().startsWith("$INTERNAL/")
             // Webbläsare frågar om lov med OPTIONS utan att skicka med koden. Svaret avslöjar inget.
             val open = asset || call.request.httpMethod == HttpMethod.Options || isOpen(call)
             if (!open && !auth.check(call)) finish()
@@ -129,6 +131,27 @@ internal fun startHttp(
     engine.start(wait = false)
     return object : RunningServer {
         override fun stop() = engine.stop(200, 1_000)
+    }
+}
+
+/**
+ * Adressens delar så som den tolkas när den som ska svara väljs. Jämför alltid med de här, för samma adress kan
+ * skrivas på många sätt, till exempel med %61 i stället för a. Null om den inte går att tolka.
+ */
+internal val ApplicationCall.pathParts: List<String>? get() = try {
+    request.path().split('/').drop(1).map { it.decodeURLPart() }
+} catch (_: URLDecodeException) {
+    null
+}
+
+/** Bara precis det som inloggningen behöver släpps in utan kod. Resten av adresserna under [INTERNAL] kan vara vanliga filer. */
+private fun isPublicAsset(call: ApplicationCall): Boolean {
+    val parts = call.pathParts ?: return false
+    if (parts.size != 2 || "/${parts[0]}" != INTERNAL) return false
+    return when (call.request.httpMethod) {
+        HttpMethod.Get, HttpMethod.Head -> parts[1] in publicAssets
+        HttpMethod.Post -> parts[1] == "login"
+        else -> false
     }
 }
 
@@ -432,7 +455,7 @@ internal class Auth(private val env: ServerEnv) {
                 guard.succeeded(client)
                 if (call.request.queryParameters["kod"] == null || env.type == ServerType.API) return true
                 giveCookie(call)
-                call.respondRedirect(call.request.path())
+                call.respondRedirect(safeNext(call.request.path()))
                 return false
             }
             failed(call)

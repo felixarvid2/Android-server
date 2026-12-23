@@ -38,14 +38,23 @@ class Settings(context: Context) {
     /** Servrar som var igång senast. Används om Android stänger appen och sedan startar tjänsten igen. */
     var active: Set<ServerType>
         get() = prefs.getStringSet("igang", null).orEmpty().mapNotNull { ServerType.byId(it) }.toSet()
-        set(value) = prefs.edit {
-            val ids = value.map { it.id }.toSet()
-            putStringSet("igang", ids)
-            if (ids.isNotEmpty()) putStringSet("senast", ids)
-        }
+        set(value) = prefs.edit { putStringSet("igang", value.map { it.id }.toSet()) }
 
     /** Det som var igång innan allt stängdes av. */
     val last: Set<ServerType> get() = prefs.getStringSet("senast", null).orEmpty().mapNotNull { ServerType.byId(it) }.toSet()
+    val lastPrograms: Set<String> get() = prefs.getStringSet("program_senast", null).orEmpty().filterTo(HashSet()) { program(it) != null }
+
+    fun rememberLast(servers: Set<ServerType>, programs: Set<String>) {
+        if (servers.isEmpty() && programs.isEmpty()) return
+        prefs.edit {
+            putStringSet("senast", servers.map { it.id }.toSet())
+            putStringSet("program_senast", programs)
+        }
+    }
+
+    /** När en server ska stängas av. Sparas så att tiden inte börjar om ifall Android startar om appen. */
+    fun stopTime(type: ServerType): Long? = prefs.getLong("slutar_${type.id}", 0).takeIf { it > 0 }
+    fun setStopTime(type: ServerType, time: Long?) = prefs.edit { if (time == null) remove("slutar_${type.id}") else putLong("slutar_${type.id}", time) }
 
     /** Program ur Docker-avbilder, i den ordning de lades till. */
     private val programState = MutableStateFlow(

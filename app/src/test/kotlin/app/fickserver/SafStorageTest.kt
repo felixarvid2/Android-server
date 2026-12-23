@@ -35,6 +35,9 @@ class CountingProvider : DocumentsProvider() {
         lateinit var root: File
         var queries = 0
         var canRename = true
+
+        /** Körs efter att en mapp har lästs, men innan svaret lämnas. */
+        var afterListing: (() -> Unit)? = null
     }
 
     override fun onCreate() = true
@@ -61,9 +64,10 @@ class CountingProvider : DocumentsProvider() {
     }
 
     override fun queryDocument(id: String, projection: Array<out String>?) =
-        cursor(listOf(file(id).also { if (!it.exists()) throw FileNotFoundException(id) }), projection)
+        cursor(listOf(file(id).also { if (!it.exists()) throw IllegalArgumentException("$id finns inte") }), projection)
 
-    override fun queryChildDocuments(parent: String, projection: Array<out String>?, order: String?) = cursor(file(parent).listFiles()!!.toList(), projection)
+    override fun queryChildDocuments(parent: String, projection: Array<out String>?, order: String?) =
+        cursor(file(parent).listFiles()!!.toList(), projection).also { afterListing?.let { after -> afterListing = null; after() } }
     override fun openDocument(id: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor =
         ParcelFileDescriptor.open(file(id), ParcelFileDescriptor.parseMode(mode))
 
@@ -100,6 +104,7 @@ class SafStorageTest {
     @Before fun setUp() {
         CountingProvider.root = temp.root
         CountingProvider.canRename = true
+        CountingProvider.afterListing = null
         val info = ProviderInfo().apply {
             authority = "test.lagring"
             exported = true
@@ -116,6 +121,30 @@ class SafStorageTest {
         val before = CountingProvider.queries
         block()
         return CountingProvider.queries - before
+    }
+
+    @Test fun aFileThatVanishedElsewhereIsJustGone() {
+        File(temp.root, "a.txt").writeText("a")
+        assertNotNull(storage.stat("a.txt"))
+        File(temp.root, "a.txt").delete()
+        assertEquals(null, storage.stat("a.txt"))
+        storage.write("a.txt") { it.write("ny".toByteArray()) }
+        assertEquals("ny", storage.open("a.txt").use { it.readBytes().decodeToString() })
+    }
+
+    /** En långsam läsning av mappen får inte gömma en fil som skapades under tiden. */
+    @Test fun aSlowListingDoesNotHideNewFiles() {
+        File(temp.root, "borta.txt").writeText("x")
+        storage.list("")
+        CountingProvider.afterListing = {
+            storage.create("på väg.del").use { it.write("hej".toByteArray()) }
+            storage.delete("borta.txt")
+        }
+        storage.list("")
+        assertEquals(0, queries { assertNotNull(storage.peek("på väg.del")) })
+        assertEquals(null, storage.peek("borta.txt"))
+        storage.rename("på väg.del", "framme.txt")
+        assertEquals(listOf("framme.txt"), temp.root.list()!!.toList())
     }
 
     @Test fun aGalleryAsksAndroidOnce() {

@@ -23,11 +23,13 @@ import app.fickserver.engine.ServerEnv
 import app.fickserver.engine.ServerType
 import app.fickserver.engine.addNote
 import app.fickserver.engine.Storage
-import app.fickserver.engine.freeName
+import app.fickserver.engine.dropOldPartials
 import app.fickserver.engine.safeFileName
 import app.fickserver.engine.startServer
 import app.fickserver.engine.unzip
 import app.fickserver.engine.write
+import app.fickserver.engine.writeNew
+import app.fickserver.ui.Incoming
 import app.fickserver.ui.info
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -94,8 +96,11 @@ class ServerManager(private val context: Context, private val settings: Settings
 
     val active get() = states.value.filterValues { it.active }.keys
 
-    /** [resume] är sant när telefonen eller Android startar servern igen, och då återupptas även internetlänken. */
-    fun start(type: ServerType, resume: Boolean = false) {
+    /**
+     * [resume] är sant när telefonen eller Android startar servern igen, och då återupptas även internetlänken.
+     * Med [keepTime] fortsätter tiden till den automatiska avstängningen att räknas från förra starten.
+     */
+    fun start(type: ServerType, resume: Boolean = false, keepTime: Boolean = false) {
         if (states.value.getValue(type).active) return
         // Något som startas för hand ska aldrig hamna på internet av misstag.
         if (!resume) settings.update(type) { it.copy(publicBy = null) }
@@ -106,18 +111,25 @@ class ServerManager(private val context: Context, private val settings: Settings
             Log.w(TAG, "Tjänsten fick inte starta", e)
             return set(type, ServerState.Failed("Android tillät inte att servern startades i bakgrunden. Öppna appen och försök igen."))
         }
-        setTimer(type)
+        setTimer(type, keepTime)
         sync(type)
     }
 
     /** Stänger av servern när tiden är ute. Räknas från att den startades, eller från att tiden ändrades. */
-    private fun setTimer(type: ServerType) {
+    private fun setTimer(type: ServerType, keep: Boolean = false) {
         timers.remove(type)?.cancel()
         val minutes = settings.config(type).stopAfter?.takeIf { states.value.getValue(type).active }
-        if (minutes == null) return stops.update { it - type }
-        stops.update { it + (type to System.currentTimeMillis() + minutes * 60_000L) }
+        if (minutes == null) {
+            settings.setStopTime(type, null)
+            return stops.update { it - type }
+        }
+        val now = System.currentTimeMillis()
+        // Har klockan ställts om kan den sparade tiden ligga orimligt långt bort.
+        val end = settings.stopTime(type)?.takeIf { keep && it <= now + minutes * 60_000L } ?: (now + minutes * 60_000L)
+        settings.setStopTime(type, end)
+        stops.update { it + (type to end) }
         timers[type] = scope.launch {
-            delay(minutes * 60_000L)
+            delay(end - now)
             if (!states.value.getValue(type).active) return@launch
             log(type).add("Fickserver", "stängde av servern när tiden var ute")
             stop(type)
@@ -183,8 +195,7 @@ class ServerManager(private val context: Context, private val settings: Settings
         while (true) {
             delay(30_000)
             for (type in instances.keys) {
-                val port = settings.config(type).port
-                if (states.value.getValue(type) != ServerState.Running || answers(port)) {
+                if (states.value.getValue(type) != ServerState.Running || answers(type)) {
                     silent.remove(type)
                     continue
                 }
@@ -197,9 +208,15 @@ class ServerManager(private val context: Context, private val settings: Settings
         }
     }
 
-    private fun answers(port: Int) = try {
-        Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 5_000) }
-        true
+    /** Att det går att ansluta räcker inte, för det sköter Android även när servern har hängt sig. Den måste svara också. */
+    private fun answers(type: ServerType) = try {
+        Socket().use {
+            it.connect(InetSocketAddress("127.0.0.1", settings.config(type).port), 5_000)
+            it.soTimeout = 15_000
+            if (type.isWeb) it.getOutputStream().write("GET /_fickserver/style.css HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".toByteArray())
+            // En webbserver svarar på frågan och en FTP-server hälsar. MQTT väntar på att vi ska börja.
+            type == ServerType.MQTT || it.getInputStream().read() >= 0
+        }
     } catch (_: IOException) {
         false
     }
@@ -209,6 +226,8 @@ class ServerManager(private val context: Context, private val settings: Settings
         try {
             val storage = if (type.usesFolder) storage(type) else null
             if (storage != null && storage.stat("") == null) throw IOException("Mappen saknas")
+            // Rester efter filer som aldrig kom fram.
+            if (storage != null) scope.launch { runCatching { storage.dropOldPartials("") } }
             if (type.needsScreen) withTimeout(10_000) { foreground.first { type in it } }
             val source = sources[type] ?: openSource(type, config)?.also { sources[type] = it }
             // Utan det här släpper telefonen inte igenom det som tv-apparater ropar ut.
@@ -228,7 +247,9 @@ class ServerManager(private val context: Context, private val settings: Settings
         } catch (e: Exception) {
             Log.w(TAG, "${type.id} kunde inte starta", e)
             sources.remove(type)?.close()
+            if (type == ServerType.MEDIA) releaseMulticast()
             state.update { if (it.getValue(type).active) it + (type to ServerState.Failed(explain(e))) else it }
+            setTimer(type)
         }
     }
 
@@ -262,13 +283,17 @@ class ServerManager(private val context: Context, private val settings: Settings
 
     private suspend fun close(type: ServerType, keepSource: Boolean = false) {
         discovery.hide(type)
-        if (type == ServerType.MEDIA && multicast?.isHeld == true) multicast.release()
+        if (type == ServerType.MEDIA) releaseMulticast()
         try {
             instances.remove(type)?.stop()
         } catch (e: Exception) {
             Log.w(TAG, "${type.id} stoppades inte rent", e)
         }
         if (!keepSource) sources.remove(type)?.close()
+    }
+
+    private fun releaseMulticast() {
+        if (multicast?.isHeld == true) multicast.release()
     }
 
     private fun set(type: ServerType, new: ServerState) = state.update { it + (type to new) }
@@ -292,11 +317,26 @@ class ServerManager(private val context: Context, private val settings: Settings
         return File(context.getExternalFilesDir(null) ?: context.filesDir, name)
     }
 
+    // En per mapp, så att det som läggs till från telefonen och det som kommer från nätet vet om varandra.
+    private val chosenFolders = ConcurrentHashMap<String, SafStorage>()
     private fun storage(type: ServerType): Storage =
-        settings.config(type).folder?.let { SafStorage(context, it.toUri()) } ?: FileStorage(ownFolder(type))
+        settings.config(type).folder?.let { chosenFolders.getOrPut(it) { SafStorage(context, it.toUri()) } } ?: FileStorage(ownFolder(type))
 
     private fun thumbnails(type: ServerType, storage: Storage) = Thumbnails(context, storage) { path ->
         if (storage is SafStorage) storage.uri(path) else File(ownFolder(type), path).toUri()
+    }
+
+    /** Tar emot något från en annan app. Fortsätter även om delningsrutan stängs eller telefonen vrids. */
+    fun receive(type: ServerType, incoming: Incoming) {
+        if (!incoming.progress.compareAndSet(Incoming.Progress.Waiting, Incoming.Progress.Copying(type))) return
+        scope.launch {
+            var added = 0
+            try {
+                added = if (incoming.text != null) (if (addText(type, incoming.text)) 1 else 0) else addFiles(type, incoming.files)
+            } finally {
+                incoming.progress.value = Incoming.Progress.Done(type, added)
+            }
+        }
     }
 
     /** Kopierar valda filer till serverns mapp. Returnerar hur många som gick bra. */
@@ -305,12 +345,14 @@ class ServerManager(private val context: Context, private val settings: Settings
         files.count { uri ->
             try {
                 val name = safeFileName(displayName(uri)) ?: "fil"
-                // En ny version av webbplatsens index.html ska ersätta den gamla.
-                val target = if (type == ServerType.WEBSITE) name else storage.freeName("", name)
                 fun open() = context.contentResolver.openInputStream(uri) ?: throw IOException("Tom fil")
                 // En hel webbplats är lättast att flytta som en zip-fil.
                 if (type == ServerType.WEBSITE && name.endsWith(".zip", ignoreCase = true)) return@count storage.unzip(::open) > 0
-                open().use { storage.write(target) { out -> it.copyTo(out, 64 * 1024) } }
+                open().use {
+                    // En ny version av webbplatsens index.html ska ersätta den gamla.
+                    if (type == ServerType.WEBSITE) storage.write(name) { out -> it.copyTo(out, 64 * 1024) }
+                    else storage.writeNew("", name) { out -> it.copyTo(out, 64 * 1024) }
+                }
                 true
             } catch (e: Exception) {
                 // Appen som filen kommer från kan svara med nästan vilket fel som helst.
@@ -327,7 +369,7 @@ class ServerManager(private val context: Context, private val settings: Settings
         try {
             if (type == ServerType.NOTES) return@withContext addNote(context.filesDir, text)
             val storage = storage(type)
-            storage.write(storage.freeName("", (safeFileName(title) ?: "Text") + ".txt")) { it.write(text.toByteArray()) }
+            storage.writeNew("", (safeFileName(title) ?: "Text") + ".txt") { it.write(text.toByteArray()) }
             true
         } catch (e: IOException) {
             Log.w(TAG, "Texten kunde inte läggas till", e)

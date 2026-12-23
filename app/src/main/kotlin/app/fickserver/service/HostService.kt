@@ -59,7 +59,7 @@ class HostService : Service() {
             programs.stopAll()
         }
         // Android har startat om tjänsten efter att appen stängts. Kamera, ljud och skärm får inte startas från bakgrunden.
-        resume.forEach { servers.start(it, resume = true) }
+        resume.forEach { servers.start(it, resume = true, keepTime = true) }
         resumePrograms.forEach { programs.start(it, resume = true) }
 
         if (watcher == null) {
@@ -67,6 +67,7 @@ class HostService : Service() {
                 combine(servers.states, programs.states) { _, _ -> servers.active to programs.active }.distinctUntilChanged().collect { (active, activePrograms) ->
                     app.settings.active = active
                     app.settings.activePrograms = programs.started
+                    app.settings.rememberLast(active, programs.started)
                     if (active.isEmpty() && activePrograms.isEmpty()) stopSelf(lastStartId) else goForeground(active, activePrograms)
                 }
             }

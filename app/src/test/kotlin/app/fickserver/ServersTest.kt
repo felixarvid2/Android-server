@@ -373,6 +373,18 @@ class ServersTest {
         try {
             val random = java.util.Random(1)
             val connect = byteArrayOf(0x10, 13, 0, 4, 'M'.code.toByte(), 'Q'.code.toByte(), 'T'.code.toByte(), 'T'.code.toByte(), 4, 2, 0, 60, 0, 1, 'a'.code.toByte())
+            start(ServerType.MQTT)
+            // Ett ämne med tusentals nivåer.
+            val deep = "/".repeat(60_000).toByteArray()
+            val body = byteArrayOf(0, 1, (deep.size shr 8).toByte(), deep.size.toByte()) + deep + 0
+            val size = byteArrayOf((body.size % 128 or 128).toByte(), (body.size / 128 % 128 or 128).toByte(), (body.size / 16_384).toByte())
+            java.net.Socket("127.0.0.1", port).use {
+                it.soTimeout = 2_000
+                it.getOutputStream().write(connect + byteArrayOf(0x82.toByte()) + size + body)
+                it.shutdownOutput()
+                runCatching { it.getInputStream().readBytes() }
+            }
+            stop()
             for (type in listOf(ServerType.MQTT, ServerType.FTP, ServerType.FILES)) {
                 start(type)
                 repeat(150) { round ->
@@ -395,6 +407,94 @@ class ServersTest {
             Thread.setDefaultUncaughtExceptionHandler(before)
         }
         assertEquals(emptyList<Throwable>(), escaped.toList())
+    }
+
+    @Test fun theCodeCannotBeWalkedAround() {
+        val root = start(ServerType.WEBDAV) { it.copy(password = "hemlig", allowDelete = true) }
+        File(root, "viktig.txt").writeText("kvar")
+        for ((method, path) in listOf("MKCOL" to "/_fickserver/", "MKCOL" to "/_fickserver", "PUT" to "/_fickserver/e.txt", "PUT" to "/_fickserver/style.css",
+            "PROPFIND" to "/_fickserver/..", "DELETE" to "/_fickserver/../viktig.txt", "PUT" to "/%5Ffickserver/style.css", "GET" to "/_fickserver/x", "GET" to "/_fickserver/style.css/")) {
+            val answer = request(method, path, if (method == "PUT") "x" else null, "Destination", "/planterad.txt")
+            assertEquals("$method $path", 401, answer.statusCode())
+        }
+        assertEquals(200, request("GET", "/_fickserver/style.css").statusCode())
+        assertEquals(listOf("viktig.txt"), root.list()!!.toList())
+        stop()
+        start(ServerType.WEBHOOK) { it.copy(password = "hemlig") }
+        request("POST", "/hook", "nyckel=1")
+        for (path in listOf("/api/anrop", "/api/%61nrop", "/%61pi/anrop", "//api/anrop", "/api//anrop", "/api/anrop/", "/")) {
+            assertFalse(path, "nyckel=1" in request("GET", path).body())
+            assertEquals(path, 401, request("DELETE", path, null, APP_HEADER, "1").statusCode())
+        }
+        assertTrue("nyckel=1" in request("GET", "/api/anrop", null, "Authorization", "Bearer hemlig").body())
+    }
+
+    /** Lagring där läsningen bryts och där det inte går att byta namn, som hos en del molnappar. */
+    private class Shaky(private val inner: Storage, var breakAt: String? = null, var failWrites: Boolean = false) : Storage by inner {
+        override fun open(path: String) = inner.open(path).let { real ->
+            if (fileName(path) != breakAt) real else object : java.io.FilterInputStream(real) {
+                var left = 100_000
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (left <= 0) throw java.io.IOException("Kortet drogs ut")
+                    return super.read(b, off, minOf(len, left)).also { left -= it }
+                }
+            }
+        }
+        override fun create(path: String): java.io.OutputStream {
+            if (failWrites && !isPartial(fileName(path))) return inner.create(path).also { it.close() }
+            return inner.create(path)
+        }
+        override fun rename(from: String, to: String) = throw java.io.IOException("Går inte")
+        override fun replace(from: String, to: String) = throw java.io.IOException("Går inte")
+        override fun peek(path: String, maxAge: Long) = inner.stat(path)
+        override fun free() = inner.free()
+    }
+
+    @Test fun aFailedOverwriteKeepsOneWholeFile() {
+        val root = File(temp.root, "skakig")
+        val storage = Shaky(FileStorage(root))
+        storage.write("a.txt") { it.write("gammal".toByteArray()) }
+        storage.write("a.txt") { it.write("ny".toByteArray()) }
+        assertEquals("ny", File(root, "a.txt").readText())
+        storage.failWrites = true
+        assertThrows(java.io.IOException::class.java) { storage.write("a.txt") { it.write("nyast".toByteArray()) } }
+        assertTrue(root.listFiles()!!.any { it.readText() == "nyast" })
+        assertThrows(java.io.IOException::class.java) { storage.write("b.txt") { it.write("helt ny".toByteArray()) } }
+        assertFalse(File(root, "b.txt").exists())
+        assertEquals(2, root.list()!!.size)
+    }
+
+    @Test fun aBrokenFileIsMentionedInTheZip() {
+        val root = File(temp.root, "zipmapp").apply { mkdirs() }
+        listOf("a.bin", "b.bin", "c.bin").forEach { File(root, it).writeBytes(ByteArray(300_000)) }
+        port = ServerSocket(0).use { it.localPort }
+        running = startServer(ServerEnv(ServerType.FILES, ServerConfig(port), log, "hemlighet", Shaky(FileStorage(root), breakAt = "b.bin"), temp.root))
+        val answer = http.send(HttpRequest.newBuilder(URI("http://127.0.0.1:$port/zip?path=")).build(), HttpResponse.BodyHandlers.ofByteArray())
+        val sizes = HashMap<String, Int>()
+        ZipInputStream(answer.body().inputStream()).use { zip -> while (true) { val entry = zip.nextEntry ?: break; sizes[entry.name] = zip.readBytes().size } }
+        assertEquals(300_000, sizes["a.bin"])
+        assertEquals(300_000, sizes["c.bin"])
+        assertTrue(sizes.toString(), "Filer som inte kunde läsas.txt" in sizes)
+    }
+
+    @Test fun movingOntoSomethingKeepsItUntilTheEnd() {
+        val root = start(ServerType.WEBDAV) { it.copy(allowDelete = true) }
+        File(root, "a.txt").writeText("a")
+        File(root, "b.txt").writeText("b")
+        assertEquals(204, request("MOVE", "/a.txt", null, "Destination", "/b.txt").statusCode())
+        assertEquals("a", File(root, "b.txt").readText())
+        File(root, "mapp").mkdir(); File(root, "mapp/x").writeText("x"); File(root, "annan").mkdir(); File(root, "annan/y").writeText("y")
+        assertEquals(204, request("COPY", "/mapp", null, "Destination", "/annan").statusCode())
+        assertEquals(listOf("x"), File(root, "annan").list()!!.toList())
+        assertEquals(403, request("MOVE", "/mapp/x", null, "Destination", "/MAPP").statusCode())
+        assertEquals(setOf("annan", "b.txt", "mapp"), root.list()!!.toSet())
+    }
+
+    @Test fun hugeIdsDoNotBreakTheNumbering() {
+        val store = JsonStore(null)
+        store.put("x", Long.MAX_VALUE.toString(), kotlinx.serialization.json.JsonObject(emptyMap()))
+        repeat(3) { store.put("x", null, kotlinx.serialization.json.JsonObject(emptyMap())) }
+        assertEquals(4, store.count("x"))
     }
 
     private fun zipOf(vararg files: Pair<String, String>) = ByteArrayOutputStream().also { out ->

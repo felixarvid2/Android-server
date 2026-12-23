@@ -48,6 +48,9 @@ interface Storage {
     /** Låter en färdig fil ta en annans plats. Den gamla finns kvar tills den nya är på plats. */
     fun replace(from: String, to: String)
 
+    /** Sant om två sökvägar leder till samma fil. Telefonens lagring skiljer inte på stora och små bokstäver. */
+    fun isSame(a: String, b: String): Boolean = a == b
+
     /** Ledigt utrymme i byte, eller null om det inte går att veta. */
     fun free(): Long? = null
 }
@@ -106,9 +109,44 @@ fun Storage.finish(partial: String, target: String) = try {
     replace(partial, target)
 } catch (e: BadPathException) {
     throw e
-} catch (_: IOException) {
-    open(partial).use { input -> create(target).use { input.copyTo(it, 64 * 1024) } }
+} catch (e: IOException) {
+    val old = stat(target)
+    val size = stat(partial)?.size ?: throw e
+    if (old?.isDir == true) throw e
+    // Kopian skriver över den gamla filen direkt, så kontrollera först att den får plats.
+    free()?.let { if (it < size) throw IOException("Får inte plats", e) }
+    open(partial).use { input ->
+        try {
+            create(target).use { input.copyTo(it, 64 * 1024) }
+        } catch (e: IOException) {
+            // En halv fil ska inte se ut som en hel. Fanns det en gammal är den nya kopian nu den enda hela.
+            if (old == null) runCatching { delete(target) }
+            throw if (old == null) e else UnfinishedException(partial, e)
+        }
+    }
     delete(partial)
+}
+
+/** Den nya filen kom inte på plats, men ligger kvar hel som [partial]. */
+class UnfinishedException(val partial: String, cause: IOException) : IOException("Filen kunde inte sparas", cause)
+
+@PublishedApi internal val naming = Any()
+
+/** Ger en färdig fil ett ledigt namn. Låset gör att två filer som blir klara samtidigt inte får samma. */
+fun Storage.finishNew(partial: String, folder: String, name: String): String = synchronized(naming) {
+    freeName(folder, name).also { finish(partial, childPath(folder, it)) }
+}
+
+/** Som [write], men skriver aldrig över något. Returnerar namnet som filen fick. */
+inline fun Storage.writeNew(folder: String, name: String, block: (OutputStream) -> Unit): String {
+    val partial = childPath(folder, partialName(UUID.randomUUID().toString()))
+    try {
+        create(partial).use(block)
+        return finishNew(partial, folder, name)
+    } catch (e: Throwable) {
+        runCatching { delete(partial) }
+        throw e
+    }
 }
 
 /** Skriver en fil så att den gamla finns kvar, orörd, om något går fel på vägen. */
@@ -117,6 +155,8 @@ inline fun Storage.write(path: String, block: (OutputStream) -> Unit) {
     try {
         create(partial).use(block)
         finish(partial, path)
+    } catch (e: UnfinishedException) {
+        throw e
     } catch (e: Throwable) {
         runCatching { delete(partial) }
         throw e
@@ -173,7 +213,7 @@ fun Storage.unzip(open: () -> InputStream): Int {
 
 /** Tar bort halva filer som ingen har fortsatt på. */
 fun Storage.dropOldPartials(folder: String, now: Long = System.currentTimeMillis(), age: Long = 24 * 3600_000L) {
-    list(folder).filter { !it.isDir && isPartial(it.name) && now - it.modified > age }
+    list(folder).filter { !it.isDir && isPartial(it.name) && it.modified > 0 && now - it.modified > age }
         .forEach { runCatching { delete(childPath(folder, it.name)) } }
 }
 
@@ -238,12 +278,18 @@ class FileStorage(root: File) : Storage {
 
     override fun rename(from: String, to: String) {
         val target = resolve(to)
-        // Utan kontrollen skulle Linux tyst skriva över det som redan heter så.
-        if (from.isEmpty() || target.exists() || !resolve(from).renameTo(target)) throw IOException("Kunde inte byta namn")
+        // Utan kontrollen skulle Linux tyst skriva över det som redan heter så. Att byta foto.jpg till Foto.jpg går bra.
+        if (from.isEmpty() || target.exists() && !isSame(from, to) || !resolve(from).renameTo(target)) throw IOException("Kunde inte byta namn")
     }
 
     override fun replace(from: String, to: String) {
         Files.move(resolve(from).toPath(), resolve(to).toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    override fun isSame(a: String, b: String) = a == b || a.equals(b, ignoreCase = true) && try {
+        Files.isSameFile(resolve(a).toPath(), resolve(b).toPath())
+    } catch (_: IOException) {
+        false
     }
 
     override fun free(): Long = root.usableSpace
