@@ -339,15 +339,15 @@ function offerUndo(ids) {
   undoTimer = setTimeout(() => { $("undo").hidden = true; }, 15000);
 }
 $("openTrash").onclick = async () => {
-  let items;
+  let items, total;
   try {
     const answer = await send("GET", "/api/trash");
     if (!answer.ok) throw new Error(await answer.text());
-    items = await answer.json();
+    ({ items, total } = await answer.json());
   } catch (e) { return fail(reason(e)); }
   const days = item => Math.max(1, Math.ceil(14 - (Date.now() - item.deleted) / 864e5));
   const wanted = await sheet("Papperskorgen", (box, close) => box.append(
-    el("p", { className: "soft", textContent: items.length ? "Tryck på det du vill lägga tillbaka." : "Den är tom." }),
+    el("p", { className: "soft", textContent: !items.length ? "Den är tom." : "Tryck på det du vill lägga tillbaka." + (total > items.length ? ` Här är de ${items.length} senaste av ${total}.` : "") }),
     el("div", { className: "thrown" }, ...items.map(item => el("button", { className: "quiet", onclick: () => close(item.id) },
       el("b", { textContent: last(item.path) }), el("small", { textContent: [parent(item.path) && "Låg i " + parent(item.path), item.dir ? "Mapp" : size(item.size), days(item) === 1 ? "tas bort inom ett dygn" : `${days(item)} dagar kvar`].filter(Boolean).join(", ") })))),
     buttons(...(items.length ? [["Töm papperskorgen", () => close("empty"), "danger"]] : []), ["Stäng", () => close(null)])));

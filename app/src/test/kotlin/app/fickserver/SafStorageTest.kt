@@ -227,7 +227,7 @@ class SafStorageTest {
         val trash = app.fickserver.engine.Trash(storage)
         val id = trash.put("Resor/2024/a.txt")
         assertNull(storage.stat("Resor/2024/a.txt"))
-        assertEquals("Resor/2024/a.txt", trash.items().single().path)
+        assertEquals("Resor/2024/a.txt", trash.list().items.single().path)
         assertEquals("Resor/2024/a.txt", trash.restore(id))
         assertEquals("ett", File(temp.root, "Resor/2024/a.txt").readText())
 
@@ -235,6 +235,6 @@ class SafStorageTest {
         CountingProvider.canRename = false
         assertThrows(IOException::class.java) { trash.put("Resor/2024/a.txt") }
         assertEquals("ett", File(temp.root, "Resor/2024/a.txt").readText())
-        assertTrue(trash.items().isEmpty())
+        assertNull(storage.stat(".papperskorg"))
     }
 }

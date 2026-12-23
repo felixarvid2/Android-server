@@ -195,21 +195,21 @@ internal fun Route.statusRoutes(env: ServerEnv) {
     }
     post("/api/{what}") {
         // Ett eget program skickar koden i Authorization. En främmande webbsida kan inte göra något av det här.
-        if (call.request.header(HttpHeaders.Authorization) == null && call.rejectForeign()) return@post
+        if (call.request.header(HttpHeaders.Authorization)?.startsWith("Bearer ", ignoreCase = true) != true && call.rejectForeign()) return@post
         val phone = env.actions ?: return@post call.respondText("Slå på Fjärrkontroll i appen först", status = HttpStatusCode.Forbidden)
         val query = call.request.queryParameters
         val done = withContext(Dispatchers.IO) {
             when (call.parameters["what"]) {
-                "ring" -> phone.ring().also { env.log.add(call.client, "ringde på telefonen") }
+                "ring" -> phone.ring().also { if (it) env.log.add(call.client, "ringde på telefonen") }
                 "tyst" -> true.also { phone.silence() }
                 "ficklampa" -> when (query["pa"]) {
                     "1", "true" -> phone.torch(true)
                     "0", "false" -> phone.torch(false)
                     else -> phone.torch(!phone.torchOn)
-                }.also { env.log.add(call.client, "ändrade ficklampan") }
+                }.also { if (it) env.log.add(call.client, "ändrade ficklampan") }
                 "sag" -> {
                     val text = (query["text"] ?: call.bodyText(2_000)).trim().take(500)
-                    text.isNotEmpty() && phone.say(text).also { env.log.add(call.client, "läste upp ”${text.take(60)}”") }
+                    text.isNotEmpty() && phone.say(text).also { if (it) env.log.add(call.client, "läste upp ”${text.take(60)}”") }
                 }
                 else -> null
             }

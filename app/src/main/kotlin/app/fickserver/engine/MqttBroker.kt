@@ -104,6 +104,10 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
         if (fits) {
             retained[topic] = Retained(payload, qos)
             retainedSize = others + weight(topic, payload)
+        } else {
+            // Hellre inget värde än ett som inte stämmer längre.
+            retained.remove(topic)
+            retainedSize = others
         }
         if (fits == wasFull) {
             wasFull = !fits

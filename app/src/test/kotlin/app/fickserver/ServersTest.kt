@@ -935,14 +935,14 @@ class ServersTest {
     }
 
     @Test fun databasenHarEttTak() {
-        val store = JsonStore(File(temp.root, "liten.json"), limit = 10_000)
+        val store = JsonStore(File(temp.root, "liten.json"), limit = 20_000)
         val value = kotlinx.serialization.json.JsonObject(mapOf("a" to kotlinx.serialization.json.JsonPrimitive("x".repeat(1_000))))
         val ids = ArrayList<String>()
         assertThrows(StoreFullException::class.java) { repeat(100) { ids += (store.put("p", null, value)["id"] as kotlinx.serialization.json.JsonPrimitive).content } }
         assertTrue("${ids.size}", ids.size in 5..10)
         // Att skriva över går, och det som tas bort ger plats, även efter en omstart.
         store.put("p", ids[0], value)
-        val again = JsonStore(File(temp.root, "liten.json"), limit = 10_000)
+        val again = JsonStore(File(temp.root, "liten.json"), limit = 20_000)
         assertEquals(ids.size, again.count("p"))
         assertThrows(StoreFullException::class.java) { again.put("p", null, value) }
         again.remove("p", ids[1])
@@ -1214,6 +1214,7 @@ class ServersTest {
         // Utan kod får en främmande webbsida ändå inte styra telefonen.
         open(phone, code = null)
         assertEquals(403, request("POST", "/api/ring").statusCode())
+        assertEquals(403, request("POST", "/api/ring", null, "Authorization", "Basic eDp5").statusCode())
         assertEquals(200, request("POST", "/api/ring", null, APP_HEADER, "1").statusCode())
     }
 
@@ -1262,7 +1263,7 @@ class ServersTest {
         // Den gamla filen går inte att hämta förbi papperskorgen.
         for (path in listOf("/fil/.papperskorg/$id/Resor/2024/kvitto.txt", "/api/list?path=.PAPPERSKORG", "/zip?path=.papperskorg")) assertTrue(path, request("GET", path).statusCode() in 400..404)
         assertEquals(403, request("POST", "/api/trash/restore?id=$id").statusCode())
-        for (wrong in listOf("", "..", "../..", "1234567890123-0", "$id/..")) assertEquals(wrong, 409, post("/api/trash/restore?id=$wrong").statusCode())
+        for (wrong in listOf("", "..", "../..", "1234567890123", "$id/..")) assertEquals(wrong, 409, post("/api/trash/restore?id=$wrong").statusCode())
 
         // Mappen har hunnit försvinna, och kommer tillbaka tillsammans med filen.
         post("/api/delete?path=Resor")
@@ -1281,6 +1282,44 @@ class ServersTest {
         assertEquals(listOf<String>(), root.list()!!.toList())
     }
 
+    @Test fun papperskorgenGarInteAttForstora() {
+        val root = start(ServerType.FILES) { it.copy(allowDelete = true) }
+        fun post(path: String) = request("POST", path, null, APP_HEADER, "1")
+        for (name in listOf("a.txt", "b.txt")) File(root, name).writeText(name)
+        File(root, "Bilder").mkdir()
+        // Ingen får lägga något eget där, varken genom att ladda upp, skapa, flytta eller byta namn.
+        for (name in listOf(".papperskorg", ".PAPPERSKORG", ".papperskorg%E2%80%8B")) {
+            assertEquals(name, 400, request("PUT", "/api/upload?path=&name=$name", "x", APP_HEADER, "1").statusCode())
+            assertEquals(name, 400, post("/api/mkdir?path=&name=$name").statusCode())
+            assertEquals(name, 400, post("/api/move?path=Bilder&name=$name").statusCode())
+            assertTrue(name, post("/api/move?path=a.txt&to=$name/1234567890123").statusCode() in 400..404)
+        }
+        // En dator kan lämna egna filer i mappen. De får inte förväxlas med det som togs bort.
+        val id = post("/api/delete?path=a.txt").body()
+        File(root, ".papperskorg/$id/.DS_Store").writeText("skräp")
+        assertEquals(200, post("/api/trash/restore?id=$id").statusCode())
+        assertEquals("a.txt", File(root, "a.txt").readText())
+        // Tömningen rör bara det som papperskorgen själv har lagt dit.
+        File(root, ".papperskorg/eget.txt").writeText("spara")
+        post("/api/delete?path=b.txt")
+        post("/api/trash/empty")
+        assertEquals(listOf("eget.txt"), File(root, ".papperskorg").list()!!.toList())
+    }
+
+    @Test fun samtidigaAndringarTapparIngetIPapperskorgen() {
+        val root = temp.newFolder()
+        // Två servrar kan dela på mappen, precis som fildelningen och nätverksenheten gör.
+        val trashes = List(4) { Trash(FileStorage(root)) }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        repeat(400) { File(root, "f$it").writeText("$it") }
+        val done = List(400) { i -> pool.submit { trashes[i % 4].let { it.restore(it.put("f$i")) } } }
+        val moves = List(400) { i -> pool.submit { runCatching { FileStorage(root).rename("f$i", "f${(i + 1) % 400}") } } }
+        (done + moves).forEach { runCatching { it.get() } }
+        pool.shutdown()
+        val left = root.walk().filter { it.isFile && it.name != "$" && !it.name.endsWith(".txt") }.map { it.readText() }.toSet()
+        assertEquals(400, left.size)
+    }
+
     @Test fun papperskorgenTomsEfterTvaVeckor() {
         val root = temp.newFolder()
         var now = 1_800_000_000_000
@@ -1289,11 +1328,25 @@ class ServersTest {
         trash.put("a")
         now += 8 * 24 * 3600_000L
         val b = trash.put("b")
-        assertEquals(listOf("b", "a"), trash.items().map { it.path })
+        assertEquals(listOf("b", "a"), trash.list().items.map { it.path })
         now += 7 * 24 * 3600_000L
         trash.put("c")
-        assertEquals(listOf("c", "b"), trash.items().map { it.path })
+        assertEquals(listOf("c", "b"), trash.list().items.map { it.path })
         trash.restore(b)
         assertEquals("b", File(root, "b").readText())
+    }
+
+    @Test fun mqttGlommerVardenSomInteFarPlats() {
+        start(ServerType.MQTT) { it.copy(password = "123456") }
+        val sender = mqtt("sändare")
+        sender.publish("lampa", "AV".toByteArray(), 1, true)
+        repeat(30) { sender.publish("full/$it", ByteArray(1_000_000), 1, true) }
+        sender.publish("lampa", ByteArray(1_000_000), 1, true)
+        val got = LinkedBlockingQueue<Int>()
+        val reader = mqtt("läsare")
+        reader.subscribe("lampa", 0) { _, m -> got += m.payload.size }
+        // Hellre inget än det gamla.
+        assertEquals(null, got.poll(700, TimeUnit.MILLISECONDS))
+        listOf(sender, reader).forEach { runCatching { it.disconnectForcibly(100, 100) }; runCatching { it.close(true) } }
     }
 }

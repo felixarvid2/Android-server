@@ -216,7 +216,7 @@ internal fun Route.apiRoutes(env: ServerEnv) {
     suspend fun save(call: ApplicationCall, status: HttpStatusCode) {
         call.allowAnyOrigin()
         // En sida från en annan server i telefonen kan skicka formulär med besökarens kaka. Den kan inte sätta egna rubriker.
-        if (call.fromOtherSite() && call.request.header(HttpHeaders.Authorization) == null && call.request.header(APP_HEADER) == null && env.config.password != null) {
+        if (call.fromOtherSite() && call.request.header(HttpHeaders.Authorization)?.startsWith("Bearer ", ignoreCase = true) != true && call.request.header(APP_HEADER) == null && env.config.password != null) {
             return call.problem(HttpStatusCode.Forbidden, "Skicka koden i Authorization")
         }
         val name = call.parameters["name"]!!

@@ -237,9 +237,9 @@ class ProgramsTest {
         return server.localPort
     }
 
-    private fun gate(inner: Int, password: String? = "hemlig-kod"): Int {
+    private fun gate(inner: Int, password: String? = "hemlig-kod", hidesOrigin: Boolean = false): Int {
         val port = freePort()
-        val gate = Gate("p1", port, inner, password, "s", ActivityLog())
+        val gate = Gate("p1", port, inner, password, "s", ActivityLog(), hidesOrigin)
         gate.start(); cleanup += { gate.close() }
         return port
     }
@@ -320,7 +320,10 @@ class ProgramsTest {
         assertTrue(raw(open, "${socket}Origin: http://192.168.1.5:9001\n\n").startsWith("HTTP/1.1 101"))
         assertTrue(raw(open, "GET / HTTP/1.1\nHost: x\nOrigin: https://annan.example\n\n").contains("ok:"))
         // Giteas formulär säger inte varifrån de kommer.
-        assertTrue(raw(open, "POST /x HTTP/1.1\nHost: x\nOrigin: null\nContent-Length: 1\n\na").contains("ok:a"))
+        val hidden = "POST /x HTTP/1.1\nHost: x\nOrigin: null\nContent-Length: 1\n"
+        assertTrue(raw(open, "$hidden\na").startsWith("HTTP/1.1 403"))
+        assertTrue(raw(open, "${hidden}Sec-Fetch-Site: same-origin\n\na").contains("ok:a"))
+        assertTrue(raw(gate(program(seen), null, hidesOrigin = true), "$hidden\na").contains("ok:a"))
         assertTrue(raw(open, "POST /x HTTP/1.1\nHost: x\nOrigin: null\nSec-Fetch-Site: cross-site\nContent-Length: 0\n\n").startsWith("HTTP/1.1 403"))
         assertTrue(raw(open, "${socket}Origin: null\n\n").startsWith("HTTP/1.1 403"))
     }

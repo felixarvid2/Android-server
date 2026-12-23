@@ -308,7 +308,7 @@ class ProgramManager(private val context: Context, private val settings: Setting
                 val instance = instances[id] ?: open(program)
                 if (program.web && program.innerPort != null && (instance.gate == null || old?.program?.let { it.port == program.port && it.password == program.password } != true)) {
                     instance.gate?.close()
-                    instance.gate = Gate(id, program.port, Guest.realPort(program.innerPort), program.password, settings.secret, log(id)) { settings.program(id)?.publicBy != null }.also { it.start() }
+                    instance.gate = Gate(id, program.port, Guest.realPort(program.innerPort), program.password, settings.secret, log(id), hidesOrigin = program.recipe == "gitea") { settings.program(id)?.publicBy != null }.also { it.start() }
                 }
                 instances[id] = Instance(instance.process, program, instance.gate)
                 state.update { if (it[id] is ProgramState.Starting) it + (id to ProgramState.Running) else it }

@@ -28,7 +28,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.io.readByteArray
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.OutputStream
@@ -330,8 +329,8 @@ internal fun Route.filesRoutes(env: ServerEnv) {
 
     get("/api/trash") {
         if (!env.config.allowDelete || env.config.onlyReceive) return@get call.refuse(DELETE_OFF)
-        val items = withContext(Dispatchers.IO) { trash.clean(); trash.items() }
-        call.respondJson(json.encodeToString(ListSerializer(Thrown.serializer()), items))
+        val items = withContext(Dispatchers.IO) { trash.clean(); trash.list() }
+        call.respondJson(json.encodeToString(TrashList.serializer(), items))
     }
 
     post("/api/trash/restore") {
@@ -356,7 +355,7 @@ internal fun Route.filesRoutes(env: ServerEnv) {
         if (call.rejectForeign()) return@post
         if (!env.config.allowDelete || env.config.onlyReceive) return@post call.refuse(DELETE_OFF)
         val path = call.queryPath()
-        val folder = call.request.queryParameters["to"]?.let(::cleanPath) ?: parentPath(path)
+        val folder = call.request.queryParameters["to"]?.let { visible(cleanPath(it)) } ?: parentPath(path)
         val name = safeFileName(call.request.queryParameters["name"] ?: fileName(path))
             ?: return@post call.respondText("Namnet går inte att använda", status = HttpStatusCode.BadRequest)
         val target = childPath(folder, name)

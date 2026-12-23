@@ -10,11 +10,14 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 
-/** Ungefär hur mycket ett värde tar i minnet. Små tal och tomma listor tar mycket mer plats där än som text. */
+/** Så lång text sparas mellan frågorna. Längre samlingar skulle ta plats två gånger. */
+private const val MAX_KEPT_TEXT = 4_000_000
+
+/** Ungefär hur mycket ett värde tar i minnet, om varje tecken tar två byte. Små tal och tomma listor tar mycket mer plats där än som text. */
 internal fun weightOf(value: JsonElement): Long = when (value) {
-    is JsonPrimitive -> 60L + value.content.length
+    is JsonPrimitive -> 60L + 2 * value.content.length
     is JsonArray -> 60L + value.sumOf { 8 + weightOf(it) }
-    is JsonObject -> 100L + value.entries.sumOf { (key, child) -> 60 + key.length + weightOf(child) }
+    is JsonObject -> 100L + value.entries.sumOf { (key, child) -> 60 + 2 * key.length + weightOf(child) }
 }
 
 internal class StoreFullException : IOException("Databasen är full. Ta bort något först.")
@@ -23,7 +26,7 @@ internal class StoreFullException : IOException("Databasen är full. Ta bort nå
  * Små samlingar av JSON-objekt som hålls i minnet. Varje ändring läggs sist i en loggfil, så att det går lika
  * fort hur mycket som än är sparat. När loggen har vuxit skrivs allt samlat och loggen börjar om.
  */
-internal class JsonStore(private val file: File?, private val limit: Long = 80_000_000) {
+internal class JsonStore(private val file: File?, private val limit: Long = 60_000_000) {
     private class Items {
         val map = LinkedHashMap<String, JsonObject>()
         var lastId = 0L
@@ -121,7 +124,7 @@ internal class JsonStore(private val file: File?, private val limit: Long = 80_0
     @Synchronized
     fun text(name: String): String {
         val items = data[name] ?: return "[]"
-        return items.text ?: items.map.values.joinToString(",", "[", "]").also { items.text = it }
+        return items.text ?: items.map.values.joinToString(",", "[", "]").also { if (it.length < MAX_KEPT_TEXT) items.text = it }
     }
 
     @Synchronized

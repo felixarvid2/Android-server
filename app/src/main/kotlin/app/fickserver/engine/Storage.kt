@@ -75,7 +75,7 @@ fun safeFileName(raw: String): String? {
     // Filsystemen räknar byte, och ett å är två och en emoji fyra.
     var kept = name.takeLast(200)
     while (kept.toByteArray().size > 200) kept = kept.drop(if (kept[0].isHighSurrogate()) 2 else 1)
-    return kept.takeIf { it.isNotEmpty() && it != "." && it != ".." && !isPartial(it) }
+    return kept.takeIf { it.isNotEmpty() && it != "." && it != ".." && !isPartial(it) && !inTrash(it) }
 }
 
 /** "bild.jpg" blir "bild (1).jpg" om namnet är upptaget, så att uppladdningar aldrig skriver över något. */
@@ -285,7 +285,8 @@ class FileStorage(root: File) : Storage {
         if (path.isEmpty() || !resolve(path).deleteRecursively()) throw IOException("Kunde inte ta bort $path")
     }
 
-    override fun rename(from: String, to: String) {
+    // Låset gör att två som väljer samma namn samtidigt inte skriver över varandra.
+    override fun rename(from: String, to: String): Unit = synchronized(naming) {
         val target = resolve(to)
         // Utan kontrollen skulle Linux tyst skriva över det som redan heter så. Att byta foto.jpg till Foto.jpg går bra.
         if (from.isEmpty() || target.exists() && !isSame(from, to) || !resolve(from).renameTo(target)) throw IOException("Kunde inte byta namn")

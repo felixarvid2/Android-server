@@ -292,12 +292,12 @@ class ServerManager(private val context: Context, private val settings: Settings
     private suspend fun close(type: ServerType, keepSource: Boolean = false) {
         discovery.hide(type)
         if (type == ServerType.MEDIA) releaseMulticast()
-        if (type == ServerType.STATUS) releaseRemote()
         try {
             instances.remove(type)?.stop()
         } catch (e: Exception) {
             Log.w(TAG, "${type.id} stoppades inte rent", e)
         }
+        if (type == ServerType.STATUS) releaseRemote()
         if (!keepSource) sources.remove(type)?.close()
     }
 

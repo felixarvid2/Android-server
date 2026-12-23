@@ -45,6 +45,8 @@ class Gate(
     private val password: String?,
     secret: String,
     private val log: ActivityLog,
+    /** Programmets egna formulär säger inte varifrån de kommer. */
+    private val hidesOrigin: Boolean = false,
     private val isPublic: () -> Boolean = { false },
 ) : Closeable {
     private val threads = Executors.newCachedThreadPool { Thread(it, "grind-$id").apply { isDaemon = true } }
@@ -136,8 +138,14 @@ class Gate(
         val origin = head["Origin"]?.substringAfter("://") ?: return false
         if (head["Upgrade"] == null && head.method in setOf("GET", "HEAD", "OPTIONS")) return false
         // Sidor som inte vill berätta varifrån man kommer, till exempel Gitea, skickar "null" även från sina egna formulär.
-        // Kakan följer inte med från andra webbplatser, så med kod är det ofarligt. En WebSocket säger alltid rätt adress.
-        if (head["Origin"] == "null" && head["Upgrade"] == null) return head["Sec-Fetch-Site"] in setOf("cross-site", "same-site")
+        // Kakan följer inte med från andra webbplatser, så med kod är det ofarligt. Utan kod går det inte att skilja från
+        // en främmande sida, och då släpps det bara fram till program som kontrollerar sina formulär själva.
+        // En WebSocket säger alltid rätt adress.
+        if (head["Origin"] == "null" && head["Upgrade"] == null) return when (head["Sec-Fetch-Site"]) {
+            "same-origin" -> false
+            null -> password == null && !hidesOrigin
+            else -> true
+        }
         if (password != null && head["Authorization"]?.startsWith("Bearer ", ignoreCase = true) == true) return false
         return !origin.equals(head["Host"], ignoreCase = true) && !origin.equals(head["X-Forwarded-Host"], ignoreCase = true)
     }
