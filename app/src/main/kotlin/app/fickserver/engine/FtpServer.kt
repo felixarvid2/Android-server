@@ -119,7 +119,6 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
         reply(220, "Fickserver")
         try {
             while (true) {
-                idle.begin()
                 val line = readLine() ?: break
                 idle.end()
                 val command = line.substringBefore(' ').uppercase(Locale.ROOT)
@@ -140,6 +139,8 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
                 } catch (_: RuntimeException) {
                     // Till exempel när appen har förlorat tillåtelsen till mappen.
                     reply(550, "Det gick inte")
+                } finally {
+                    idle.begin()
                 }
             }
         } finally {
