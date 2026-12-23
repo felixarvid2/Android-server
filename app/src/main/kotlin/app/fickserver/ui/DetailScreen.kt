@@ -106,7 +106,7 @@ fun DetailScreen(
         insets, onBack,
         lead = {
             Hero(
-                type.info, state is ServerState.Running, state is ServerState.Starting, (state as? ServerState.Failed)?.message, heroModifier, onToggle,
+                type.id, type.info, state is ServerState.Running, state is ServerState.Starting, (state as? ServerState.Failed)?.message, heroModifier, onToggle,
                 event = activity.lines.firstOrNull(),
             ) {
                 Connection(
@@ -162,6 +162,7 @@ fun DetailScreen(
 /** Rutan överst på en sida, som lyser när servern är igång. */
 @Composable
 fun Hero(
+    id: String,
     info: ServerInfo,
     running: Boolean,
     busy: Boolean,
@@ -182,12 +183,12 @@ fun Hero(
             val motion = rememberMotion(true, running to event, if (running) 3 else 1)
             if (running) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    ArtView(info.art, artColors(info, true), 72.dp, time = motion)
+                    ArtView(info.art, artColors(info, true), 72.dp, LocalSharedArt.current(id), time = motion)
                     Text(info.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
                 }
                 connection()
             } else {
-                ArtView(info.art, artColors(info, false), 120.dp, time = motion)
+                ArtView(info.art, artColors(info, false), 120.dp, LocalSharedArt.current(id), time = motion)
                 Text(info.name, Modifier.padding(top = 14.dp).semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
                 Text(info.about, Modifier.padding(top = 6.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
             }

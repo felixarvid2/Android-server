@@ -51,7 +51,7 @@ class Art(val draw: ArtPen.() -> Unit)
 @Composable
 fun ArtView(art: Art, colors: ArtColors, size: Dp, modifier: Modifier = Modifier, time: () -> Float = { 0f }) =
     Canvas(modifier.size(size)) {
-        scale(this.size.width / 64f, Offset.Zero) { art.draw(ArtPen(this, colors, time() % 1f)) }
+        scale(this.size.width / 64f, Offset.Zero) { art.draw(CanvasPen(this, colors, time() % 1f)) }
     }
 
 @Composable
@@ -75,7 +75,7 @@ fun rememberMotion(playing: Boolean, event: Any? = null, rounds: Int = 3): () ->
 }
 
 /** Ritverktygen. [t] går från 0 till 1 och börjar om. Vid 0 är bilden i vila. */
-class ArtPen(private val scope: DrawScope, private val colors: ArtColors, val t: Float) {
+abstract class ArtPen(private val colors: ArtColors, val t: Float) {
     val main get() = colors.main
     val pale get() = colors.pale
     val deep get() = colors.deep
@@ -87,38 +87,44 @@ class ArtPen(private val scope: DrawScope, private val colors: ArtColors, val t:
     /** Går från 0 upp till 1 och ner igen. */
     fun rise(times: Int = 1) = (1 - cos(t * times * 2 * PI).toFloat()) / 2
 
-    fun box(x: Float, y: Float, w: Float, h: Float, r: Float, color: Color) =
-        scope.drawRoundRect(color, Offset(x, y), Size(w, h), CornerRadius(r))
+    abstract fun box(x: Float, y: Float, w: Float, h: Float, r: Float, color: Color)
+    abstract fun oval(x: Float, y: Float, w: Float, h: Float, color: Color)
+    abstract fun line(x1: Float, y1: Float, x2: Float, y2: Float, width: Float, color: Color)
+    abstract fun arc(x: Float, y: Float, r: Float, from: Float, sweep: Float, width: Float, color: Color, cap: StrokeCap = StrokeCap.Round)
+    abstract fun fill(color: Color, build: Path.() -> Unit)
+    abstract fun stroke(color: Color, width: Float, build: Path.() -> Unit)
+    abstract fun turned(degrees: Float, x: Float, y: Float, content: () -> Unit)
+    abstract fun moved(x: Float, y: Float, content: () -> Unit)
 
-    fun frame(x: Float, y: Float, w: Float, h: Float, r: Float, width: Float, color: Color) =
-        scope.drawRoundRect(color, Offset(x, y), Size(w, h), CornerRadius(r), Stroke(width))
-
-    fun dot(x: Float, y: Float, r: Float, color: Color) = scope.drawCircle(color, r, Offset(x, y))
-
-    fun ring(x: Float, y: Float, r: Float, width: Float, color: Color) = scope.drawCircle(color, r, Offset(x, y), style = Stroke(width))
-
-    fun oval(x: Float, y: Float, w: Float, h: Float, color: Color) = scope.drawOval(color, Offset(x, y), Size(w, h))
-
-    fun line(x1: Float, y1: Float, x2: Float, y2: Float, width: Float, color: Color) =
-        scope.drawLine(color, Offset(x1, y1), Offset(x2, y2), width, StrokeCap.Round)
-
-    fun arc(x: Float, y: Float, r: Float, from: Float, sweep: Float, width: Float, color: Color, cap: StrokeCap = StrokeCap.Round) =
-        scope.drawArc(color, from, sweep, false, Offset(x - r, y - r), Size(2 * r, 2 * r), style = Stroke(width, cap = cap))
-
-    fun fill(color: Color, build: Path.() -> Unit) = scope.drawPath(Path().apply(build), color)
+    fun dot(x: Float, y: Float, r: Float, color: Color) = oval(x - r, y - r, 2 * r, 2 * r, color)
 
     /** Fylld form med mjuka hörn. */
-    fun soft(color: Color, round: Float, build: Path.() -> Unit) = Path().apply(build).let {
-        scope.drawPath(it, color)
-        scope.drawPath(it, color, style = Stroke(round, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    fun soft(color: Color, round: Float, build: Path.() -> Unit) {
+        fill(color, build)
+        stroke(color, round, build)
     }
+}
 
-    fun stroke(color: Color, width: Float, build: Path.() -> Unit) =
+private class CanvasPen(private val scope: DrawScope, colors: ArtColors, t: Float) : ArtPen(colors, t) {
+    override fun box(x: Float, y: Float, w: Float, h: Float, r: Float, color: Color) =
+        scope.drawRoundRect(color, Offset(x, y), Size(w, h), CornerRadius(r))
+
+    override fun oval(x: Float, y: Float, w: Float, h: Float, color: Color) = scope.drawOval(color, Offset(x, y), Size(w, h))
+
+    override fun line(x1: Float, y1: Float, x2: Float, y2: Float, width: Float, color: Color) =
+        scope.drawLine(color, Offset(x1, y1), Offset(x2, y2), width, StrokeCap.Round)
+
+    override fun arc(x: Float, y: Float, r: Float, from: Float, sweep: Float, width: Float, color: Color, cap: StrokeCap) =
+        scope.drawArc(color, from, sweep, false, Offset(x - r, y - r), Size(2 * r, 2 * r), style = Stroke(width, cap = cap))
+
+    override fun fill(color: Color, build: Path.() -> Unit) = scope.drawPath(Path().apply(build), color)
+
+    override fun stroke(color: Color, width: Float, build: Path.() -> Unit) =
         scope.drawPath(Path().apply(build), color, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
 
-    fun turned(degrees: Float, x: Float, y: Float, content: () -> Unit) = scope.rotate(degrees, Offset(x, y)) { content() }
+    override fun turned(degrees: Float, x: Float, y: Float, content: () -> Unit) = scope.rotate(degrees, Offset(x, y)) { content() }
 
-    fun moved(x: Float, y: Float, content: () -> Unit) = scope.translate(x, y) { content() }
+    override fun moved(x: Float, y: Float, content: () -> Unit) = scope.translate(x, y) { content() }
 }
 
 private fun Path.shape(vararg points: Float, close: Boolean = true) {

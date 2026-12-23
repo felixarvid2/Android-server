@@ -6,15 +6,18 @@
 <style>
 body { min-height: 100vh; display: grid; place-items: center; background: var(--lit); color: var(--on-lit); }
 main { width: 100%; max-width: 400px; }
-h1 { font-size: 2.4rem; }
+.art { width: 132px; margin: 0 0 12px -10px; }
+h1 { font-size: 2.6rem; }
+main > p { margin: 8px 0 0; font-size: 1.1rem; }
 form { display: grid; gap: 12px; margin-top: 24px; }
-input[type=text] { min-height: 64px; font-size: 1.6rem; font-weight: 700; border-color: transparent; text-align: center; letter-spacing: .08em; }
-button { min-height: 56px; border-radius: 28px; background: #12201c; color: #fff; }
+input[type=text] { min-height: 68px; border-radius: 22px; font-size: 1.7rem; font-weight: 700; border-color: transparent; text-align: center; letter-spacing: .08em; }
+button { min-height: 60px; border-radius: 30px; font-size: 1.1rem; background: #12201c; color: #fff; }
 .error { color: #8c0f0a; min-height: 1.5em; margin: 0; }
 </style>
 </head>
 <body data-server="{{server}}">
 <main>
+  <div class="art" aria-hidden="true"></div>
   <h1>Skriv koden</h1>
   <p>Koden står i appen Fickserver på telefonen som delar.</p>
   <form method="post" action="/_fickserver/login">

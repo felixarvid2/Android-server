@@ -16,6 +16,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -69,6 +70,10 @@ class ScreensTest {
             }
         }
         compose.mainClock.advanceTimeBy(3000)
+        save(name)
+    }
+
+    private fun save(name: String) {
         val file = File("build/skarmbilder/$name.png").apply { parentFile!!.mkdirs() }
         val image = compose.onRoot().captureToImage().asAndroidBitmap()
         file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -159,5 +164,16 @@ class ScreensTest {
         val pixels = IntArray(image.width * image.height).also { image.getPixels(it, 0, image.width, 0, 0, image.width, image.height) }
         val found = QRCodeReader().decode(BinaryBitmap(HybridBinarizer(RGBLuminanceSource(image.width, image.height, pixels))))
         assertEquals(address, found.text)
+    }
+
+    /** Färgen som flödar ut när en server startar, ruta för ruta. */
+    @Test fun start() {
+        val states = mutableStateOf(some)
+        shoot("start-0", "h700dp") { Home(states.value) }
+        states.value = some + (ServerType.CHAT to ServerState.Running)
+        for (i in 1..4) {
+            compose.mainClock.advanceTimeBy(130)
+            save("start-$i")
+        }
     }
 }

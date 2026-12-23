@@ -133,10 +133,10 @@ fun ProgramsScreen(
     ) {
         if (programs.isNotEmpty()) Tiles("På telefonen", programs) { program, wide ->
             val state = states[program.id]
-            ProgramTile(program.info, describe(state, program.info.summary), wide, state is ProgramState.Running, state is ProgramState.Failed) { onOpen(program.id) }
+            ProgramTile(program.id, program.info, describe(state, program.info.summary), wide, state is ProgramState.Running, state is ProgramState.Failed) { onOpen(program.id) }
         }
         val left = recipes.filter { recipe -> programs.none { it.id == recipe.id } }
-        if (left.isNotEmpty()) Tiles("Börja här", left) { recipe, wide -> ProgramTile(recipe.info, recipe.summary, wide, false, false, "${recipe.download} MB") { onOpen(recipe.id) } }
+        if (left.isNotEmpty()) Tiles("Börja här", left) { recipe, wide -> ProgramTile(recipe.id, recipe.info, recipe.summary, wide, false, false, "${recipe.download} MB") { onOpen(recipe.id) } }
         Section("För dig som kan mer") {
             ActionRow(R.drawable.ic_add, "Lägg till en egen avbild", "Skriv ett namn eller klistra in ett docker run-kommando") { adding = true }
             RowDivider()
@@ -166,7 +166,7 @@ private fun <T> Tiles(title: String, items: List<T>, tile: @Composable (T, wide:
 }
 
 @Composable
-private fun ProgramTile(info: ServerInfo, text: String, wide: Boolean, running: Boolean, failed: Boolean, size: String? = null, onOpen: () -> Unit) {
+private fun ProgramTile(id: String, info: ServerInfo, text: String, wide: Boolean, running: Boolean, failed: Boolean, size: String? = null, onOpen: () -> Unit) {
     val touch = remember { MutableInteractionSource() }
     val soft = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
@@ -182,12 +182,12 @@ private fun ProgramTile(info: ServerInfo, text: String, wide: Boolean, running: 
         }
         val megabytes = @Composable { if (size != null) Text(size, style = MaterialTheme.typography.labelSmall, color = soft) }
         if (wide) Row(Modifier.padding(16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-            ArtView(info.art, artColors(info, running), 60.dp)
+            ArtView(info.art, artColors(info, running), 60.dp, LocalSharedArt.current(id))
             Column(Modifier.weight(1f)) { words() }
             megabytes()
         } else Column(Modifier.padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                ArtView(info.art, artColors(info, running), 60.dp)
+                ArtView(info.art, artColors(info, running), 60.dp, LocalSharedArt.current(id))
                 megabytes()
             }
             Spacer(Modifier.height(14.dp))
@@ -272,7 +272,7 @@ fun ProgramScreen(
         insets, onBack,
         lead = {
             Hero(
-                info, running, state is ProgramState.Installing || state is ProgramState.Starting, (state as? ProgramState.Failed)?.message, heroModifier,
+                id, info, running, state is ProgramState.Installing || state is ProgramState.Starting, (state as? ProgramState.Failed)?.message, heroModifier,
                 { start { if (program == null) manager.add(recipe!!) else manager.toggle(id) } },
                 when {
                     running -> "Stoppa"

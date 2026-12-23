@@ -7,11 +7,12 @@
 form { display: grid; gap: 10px; margin-bottom: 24px; }
 form button { justify-self: end; }
 #notes { columns: 260px; column-gap: 12px; }
-.note { break-inside: avoid; margin-bottom: 12px; padding: 16px; border-radius: 6px 18px 18px 18px; background: var(--surface); }
+.note { break-inside: avoid; margin: 0 0 14px; padding: 18px 18px 8px; border-radius: 4px 4px 28px 4px; background: #ffe594; color: #12201c; }
+.note:nth-child(3n+2) { background: #ffd0c4; } .note:nth-child(3n) { background: #c9e6ff; }
 .note p { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.note footer { display: flex; align-items: center; gap: 6px; color: var(--soft); font-size: .85rem; }
+.note footer { display: flex; align-items: center; gap: 6px; color: #4d5650; font-size: .85rem; }
 .note footer span { flex: 1; }
-.note footer button { min-height: 40px; padding: 0 10px; background: none; color: var(--soft); font-size: .9rem; }
+.note footer button { min-height: 40px; padding: 0 10px; background: none; color: inherit; font-size: .9rem; }
 </style>
 </head>
 <body data-server="anslag">

@@ -98,7 +98,7 @@ fun HomeScreen(
         items(on, key = { it.id }, span = { GridItemSpan(minOf(2, maxLineSpan)) }) { type ->
             val starting = states.getValue(type) is ServerState.Starting
             LitTile(
-                type.info, app.servers.log(type), starting, if (starting) "Startar" else shownAddress(type, configs.getValue(type), address),
+                type.id, type.info, app.servers.log(type), starting, if (starting) "Startar" else shownAddress(type, configs.getValue(type), address),
                 accessText(configs.getValue(type).password), public[type.id] ?: PublicState.Off,
                 tileModifier(type.id).animateItem(), { onOpen(type.id) }, { onToggle(type) },
             )
@@ -106,7 +106,7 @@ fun HomeScreen(
         items(programsOn, key = { it.id }, span = { GridItemSpan(minOf(2, maxLineSpan)) }) { program ->
             val state = programStates[program.id]
             LitTile(
-                program.info, app.programs.log(program.id), state !is ProgramState.Running, when (state) {
+                program.id, program.info, app.programs.log(program.id), state !is ProgramState.Running, when (state) {
                     is ProgramState.Installing -> state.step
                     ProgramState.Running -> shownAddress(program, address)
                     else -> "Startar"
@@ -191,7 +191,7 @@ private fun OffTile(type: ServerType, state: ServerState, wide: Boolean, modifie
     }
     Surface(onOpen, modifier.fillMaxWidth().pressable(touch), shape = cardShape, color = MaterialTheme.colorScheme.surfaceContainer, interactionSource = touch) {
         if (wide) Row(Modifier.padding(16.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-            ArtView(info.art, artColors(info, false), 60.dp)
+            ArtView(info.art, artColors(info, false), 60.dp, LocalSharedArt.current(type.id))
             Column(Modifier.weight(1f)) {
                 TileName(info.name)
                 summary(1)
@@ -199,7 +199,7 @@ private fun OffTile(type: ServerType, state: ServerState, wide: Boolean, modifie
             PowerSwitch(info.name, false, false, onToggle, Modifier.offset(4.dp))
         } else Column(Modifier.heightIn(min = 172.dp).padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.Top) {
-                ArtView(info.art, artColors(info, false), 60.dp)
+                ArtView(info.art, artColors(info, false), 60.dp, LocalSharedArt.current(type.id))
                 PowerSwitch(info.name, false, false, onToggle, Modifier.offset(4.dp, (-6).dp))
             }
             Spacer(Modifier.weight(1f).heightIn(min = 14.dp))
@@ -211,6 +211,7 @@ private fun OffTile(type: ServerType, state: ServerState, wide: Boolean, modifie
 
 @Composable
 private fun LitTile(
+    id: String,
     info: ServerInfo,
     log: ActivityLog,
     starting: Boolean,
@@ -227,7 +228,7 @@ private fun LitTile(
     Surface(onOpen, modifier.fillMaxWidth().pressable(touch), shape = cardShape, color = Color.Transparent, contentColor = content, interactionSource = touch) {
         Column(Modifier.flood(!starting, info.lit, MaterialTheme.colorScheme.surfaceVariant) { Offset(it.width - 43.dp.toPx(), 46.dp.toPx()) }.padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-                ArtView(info.art, artColors(info, !starting), 60.dp, time = rememberMotion(!starting, activity.lines.firstOrNull()))
+                ArtView(info.art, artColors(info, !starting), 60.dp, LocalSharedArt.current(id), time = rememberMotion(!starting, activity.lines.firstOrNull()))
                 TileName(info.name, Modifier.weight(1f))
                 PowerSwitch(
                     info.name, !starting, starting, onToggle, Modifier.offset(4.dp),
