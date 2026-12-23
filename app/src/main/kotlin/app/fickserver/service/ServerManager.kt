@@ -215,8 +215,10 @@ class ServerManager(private val context: Context, private val settings: Settings
             it.soTimeout = 15_000
             if (type.isWeb) it.getOutputStream().write("GET /_fickserver/style.css HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".toByteArray())
             // En webbserver svarar på frågan och en FTP-server hälsar. MQTT väntar på att vi ska börja.
-            type == ServerType.MQTT || it.getInputStream().read() >= 0
+            // Stänger den direkt är den bara full, och det är också ett livstecken.
+            if (type != ServerType.MQTT) it.getInputStream().read()
         }
+        true
     } catch (_: IOException) {
         false
     }

@@ -80,11 +80,17 @@ class ActivityLog {
     val activity: StateFlow<Activity> = state.asStateFlow()
 
     fun seen(client: String) {
-        if (client !in state.value.clients) state.update { it.copy(clients = it.clients + client) }
+        val known = state.value.clients
+        if (client !in known && known.size < MAX_CLIENTS) state.update { it.copy(clients = it.clients + client) }
     }
 
     fun add(client: String, text: String) = state.update {
-        Activity((listOf(LogLine(System.currentTimeMillis(), client, text)) + it.lines).take(40), it.clients + client)
+        Activity((listOf(LogLine(System.currentTimeMillis(), client, text)) + it.lines).take(40), if (it.clients.size < MAX_CLIENTS) it.clients + client else it.clients)
+    }
+
+    private companion object {
+        /** Via en internetlänk går det att hitta på hur många avsändare som helst. */
+        const val MAX_CLIENTS = 1_000
     }
 }
 

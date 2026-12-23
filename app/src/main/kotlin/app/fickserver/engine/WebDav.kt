@@ -138,15 +138,16 @@ private class WebDavCall(private val env: ServerEnv, private val storage: Storag
         val existing = io { storage.stat(target) }
         // Målet får inte vara en mapp som källan ligger i, för då försvinner även källan.
         if (path.startsWith("$target/", ignoreCase = true)) return answer(HttpStatusCode.Forbidden)
-        if (existing != null) {
+        // Bara stora och små bokstäver skiljer, så målet är filen själv.
+        val same = existing != null && io { storage.isSame(path, target) }
+        if (same && copy) return answer(HttpStatusCode.Forbidden)
+        if (existing != null && !same) {
             if (call.request.header("Overwrite") == "F") return answer(HttpStatusCode.PreconditionFailed)
             if (!env.config.allowDelete) return answer(HttpStatusCode.Forbidden)
         }
         io {
             when {
-                existing == null -> place(copy, source, target)
-                // Bara stora och små bokstäver skiljer, så målet är filen själv.
-                storage.isSame(path, target) -> if (copy) throw IOException("Källa och mål är samma fil") else storage.rename(path, target)
+                existing == null || same -> place(copy, source, target)
                 !source.isDir && !existing.isDir -> if (copy) place(true, source, target) else storage.replace(path, target)
                 else -> {
                     // Det gamla flyttas undan och tas bort först när det nya är på plats.
