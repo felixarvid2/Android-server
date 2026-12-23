@@ -76,6 +76,7 @@ class ServerManager(private val context: Context, private val settings: Settings
     private val discovery = Discovery(context)
     private val multicast = context.getSystemService<WifiManager>()?.createMulticastLock("fickserver:tv")?.apply { setReferenceCounted(false) }
     private val timers = ConcurrentHashMap<ServerType, Job>()
+    private var remote: RemoteControl? = null
     private var screenConsent: Intent? = null
 
     /** När servrar stängs av automatiskt, i millisekunder. */
@@ -214,9 +215,11 @@ class ServerManager(private val context: Context, private val settings: Settings
             it.connect(InetSocketAddress("127.0.0.1", settings.config(type).port), 5_000)
             it.soTimeout = 15_000
             if (type.isWeb) it.getOutputStream().write("GET /_fickserver/style.css HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".toByteArray())
-            // En webbserver svarar på frågan och en FTP-server hälsar. MQTT väntar på att vi ska börja.
-            // Stänger den direkt är den bara full, och det är också ett livstecken.
-            if (type != ServerType.MQTT) it.getInputStream().read()
+            // MQTT väntar på att vi ska börja, och stänger direkt när det första inte är en inloggning.
+            if (type == ServerType.MQTT) it.getOutputStream().write(byteArrayOf(0xC0.toByte(), 0))
+            // En webbserver svarar på frågan och en FTP-server hälsar. Stänger den direkt är den bara full, och det är
+            // också ett livstecken.
+            it.getInputStream().read()
         }
         true
     } catch (_: IOException) {
@@ -243,6 +246,7 @@ class ServerManager(private val context: Context, private val settings: Settings
                     deviceName = "Fickserver på ${Build.MODEL}",
                     isPublic = { settings.config(type).publicBy != null },
                     motion = if (type == ServerType.CAMERA) motionLog else null,
+                    actions = if (type == ServerType.STATUS && config.remote) RemoteControl(context).also { remote = it } else null,
                 ),
             )
             discovery.show(type, type.info.name, config.port)
@@ -250,6 +254,7 @@ class ServerManager(private val context: Context, private val settings: Settings
             Log.w(TAG, "${type.id} kunde inte starta", e)
             sources.remove(type)?.close()
             if (type == ServerType.MEDIA) releaseMulticast()
+            if (type == ServerType.STATUS) releaseRemote()
             state.update { if (it.getValue(type).active) it + (type to ServerState.Failed(explain(e))) else it }
             setTimer(type)
         }
@@ -286,12 +291,19 @@ class ServerManager(private val context: Context, private val settings: Settings
     private suspend fun close(type: ServerType, keepSource: Boolean = false) {
         discovery.hide(type)
         if (type == ServerType.MEDIA) releaseMulticast()
+        if (type == ServerType.STATUS) releaseRemote()
         try {
             instances.remove(type)?.stop()
         } catch (e: Exception) {
             Log.w(TAG, "${type.id} stoppades inte rent", e)
         }
         if (!keepSource) sources.remove(type)?.close()
+    }
+
+    /** Tystnar och släcker, så att inget fortsätter när servern har stoppats. */
+    private fun releaseRemote() {
+        remote?.close()
+        remote = null
     }
 
     private fun releaseMulticast() {

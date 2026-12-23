@@ -34,9 +34,10 @@ suspend fun Context.watchForAlerts() = coroutineScope {
             var before = activity.value
             var lastSound = 0L
             activity.collect { now ->
-                val news = newsIn(before, now)
+                val config = app.settings.config(type)
+                val news = newsIn(before, now, config.publicBy != null)
                 before = now
-                if (news == null || !app.settings.config(type).notify) return@collect
+                if (news == null || !config.notify) return@collect
                 val time = SystemClock.elapsedRealtime()
                 // Hämtar någon hundra filer ska telefonen inte plinga hundra gånger.
                 val quiet = lastSound != 0L && time - lastSound < QUIET
@@ -49,12 +50,15 @@ suspend fun Context.watchForAlerts() = coroutineScope {
     }
 }
 
-/** Det som har hänt sedan sist, eller null om det inte är något att berätta. Telefonens egna besök räknas inte. */
-internal fun newsIn(before: Activity, now: Activity): String? {
+/**
+ * Det som har hänt sedan sist, eller null om det inte är något att berätta. Telefonens egna besök räknas inte, men
+ * genom en egen server ser alla besök ut att komma från telefonen. Är servern [public] går de inte att skilja åt.
+ */
+internal fun newsIn(before: Activity, now: Activity, public: Boolean = false): String? {
+    fun name(client: String) = if (client == PHONE) "Någon".takeIf { public } else client
     val line = now.lines.firstOrNull()
-    if (line != null && line !== before.lines.firstOrNull() && line.client != PHONE) return "${line.client} ${line.text}"
-    val visitor = (now.clients - before.clients).firstOrNull { it != PHONE } ?: return null
-    return "Ny besökare: $visitor"
+    if (line != null && line !== before.lines.firstOrNull()) name(line.client)?.let { return "$it ${line.text}" }
+    return (now.clients - before.clients).firstNotNullOfOrNull(::name)?.let { "Ny besökare: $it" }
 }
 
 private const val PHONE = "127.0.0.1"

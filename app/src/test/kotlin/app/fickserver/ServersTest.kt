@@ -954,9 +954,10 @@ class ServersTest {
         val got = java.util.concurrent.atomic.AtomicInteger()
         val reader = mqtt("läsare")
         reader.subscribe("stor/#", 0) { _, _ -> got.incrementAndGet() }
-        // 20 MB får sparas, och allt som sparades ska komma fram trots att det är mer än kön rymmer.
-        for (i in 1..100) if (got.get() < 20) Thread.sleep(50)
-        assertEquals(20, got.get())
+        // 24 MB får sparas, och allt som sparades ska komma fram trots att det är mer än kön rymmer.
+        for (i in 1..100) if (got.get() < 23) Thread.sleep(50)
+        Thread.sleep(300)
+        assertEquals(23, got.get())
         assertTrue(reader.isConnected)
         assertEquals(1, log.activity.value.lines.count { "inte plats" in it.text })
         listOf(sender, reader).forEach { runCatching { it.disconnectForcibly(100, 100) }; runCatching { it.close(true) } }
@@ -1127,6 +1128,14 @@ class ServersTest {
         assertEquals(409, save("tre", opened).statusCode())
         assertEquals("två", file.readText())
         assertEquals(404, save("x", 0, "finns-inte.txt").statusCode())
+        // Nätet bryts mitt i. Den gamla texten ska vara kvar.
+        for (finish in listOf(true, false)) Socket("127.0.0.1", port).use { c ->
+            c.getOutputStream().write("PUT /api/text?path=lista.txt&modified=${file.lastModified()} HTTP/1.1\r\nHost: x\r\n$APP_HEADER: 1\r\nContent-Length: 5000\r\n\r\nbara b".toByteArray())
+            Thread.sleep(200)
+            if (finish) { c.shutdownOutput(); c.soTimeout = 2_000; runCatching { c.getInputStream().read() } }
+        }
+        Thread.sleep(300)
+        assertEquals("två", file.readText())
         assertEquals(413, save("x".repeat(1_100_000), file.lastModified()).statusCode())
         assertEquals(403, request("PUT", "/api/text?path=lista.txt&modified=1", "x").statusCode())
         stop()
@@ -1143,5 +1152,97 @@ class ServersTest {
         assertNull("Telefonens egna besök", news { log.add("127.0.0.1", "öppnade a.txt") })
         assertEquals("Internet 203.0.113.1 öppnade a.txt", news { log.add("Internet 203.0.113.1", "öppnade a.txt") })
         assertEquals("Servern stängdes av", news { log.note("stängdes av") })
+        val before = log.activity.value
+        log.add("127.0.0.1", "laddade upp b.txt")
+        assertEquals("Någon laddade upp b.txt", app.fickserver.service.newsIn(before, log.activity.value, public = true))
+    }
+
+    @Test fun sokningenMinnsMenSerAndringar() {
+        val root = start(ServerType.FILES) { it.copy(allowDelete = true) }
+        File(root, "Resor/Rom").mkdirs(); File(root, "Resor/Rom/karta rom.pdf").writeText("x")
+        fun search(q: String, path: String = "") = Regex("\"name\":\"([^\"]+)").findAll(request("GET", "/api/search?path=$path&q=$q").body()).map { it.groupValues[1] }.toSet()
+        assertEquals(setOf("Rom", "karta rom.pdf"), search("rom"))
+        assertEquals(setOf("karta rom.pdf"), search("rom%20kar"))
+        assertEquals(setOf("karta rom.pdf"), search("kar", "Resor/Rom"))
+        // Det besökaren själv ändrar ska synas direkt.
+        request("PUT", "/api/upload?path=Resor&name=romantik.txt", "x", APP_HEADER, "1")
+        assertEquals(setOf("Rom", "karta rom.pdf", "romantik.txt"), search("rom"))
+        request("POST", "/api/delete?path=Resor/romantik.txt", null, APP_HEADER, "1")
+        assertEquals(setOf("Rom", "karta rom.pdf"), search("rom"))
+
+        var reads = 0
+        var now = 0L
+        val counting = object : Storage by FileStorage(root) { override fun list(path: String) = FileStorage(root).list(path).also { reads++ } }
+        val index = Search(counting, { true }) { now }
+        repeat(5) { assertEquals(2, index.find("", listOf("rom")).found.size) }
+        assertEquals(3, reads)
+        File(root, "rom igen.txt").writeText("x")
+        now += 10_001
+        assertEquals("Ändringar utifrån syns efter en stund", 3, index.find("", listOf("rom")).found.size)
+    }
+
+    @Test fun fjarrkontrollenGorSomManSager() {
+        val did = ArrayList<String>()
+        val phone = object : PhoneActions {
+            override val hasTorch = true
+            override var torchOn = false
+            override fun ring() = did.add("ring")
+            override fun silence() { did += "tyst" }
+            override fun torch(on: Boolean): Boolean { torchOn = on; return did.add("lampa $on") }
+            override fun say(text: String) = text != "trasig" && did.add("sag $text")
+            override fun close() = Unit
+        }
+        fun open(actions: PhoneActions?, code: String? = "123456") {
+            stop()
+            port = ServerSocket(0).use { it.localPort }
+            running = startServer(ServerEnv(ServerType.STATUS, ServerConfig(port, password = code), log, "h", actions = actions))
+        }
+        val code = arrayOf("Authorization", "Bearer 123456")
+        open(null)
+        assertEquals("Avstängd från början", 403, request("POST", "/api/ring", null, *code).statusCode())
+        assertFalse("fjarrkontroll" in request("GET", "/api/status", null, *code).body())
+        open(phone)
+        assertEquals(401, request("POST", "/api/ring", null, APP_HEADER, "1").statusCode())
+        assertTrue("\"ficklampa\":false" in request("GET", "/api/status", null, *code).body())
+        for (what in listOf("ring", "ficklampa?pa=1", "ficklampa", "sag?text=Hej%20d%C3%A4r", "tyst")) assertEquals(what, 200, request("POST", "/api/$what", null, *code).statusCode())
+        assertEquals(200, request("POST", "/api/sag", "Maten är klar", *code).statusCode())
+        assertEquals(409, request("POST", "/api/sag?text=trasig", null, *code).statusCode())
+        assertEquals(404, request("POST", "/api/annat", null, *code).statusCode())
+        assertEquals(listOf("ring", "lampa true", "lampa false", "sag Hej där", "tyst", "sag Maten är klar"), did)
+        // Utan kod får en främmande webbsida ändå inte styra telefonen.
+        open(phone, code = null)
+        assertEquals(403, request("POST", "/api/ring").statusCode())
+        assertEquals(200, request("POST", "/api/ring", null, APP_HEADER, "1").statusCode())
+    }
+
+    @Test fun mqttGerAldrigGammaltEfterNytt() {
+        start(ServerType.MQTT) { it.copy(password = "123456") }
+        val sender = mqtt("sändare")
+        repeat(12) { sender.publish("hem/$it", ByteArray(700_000), 1, true) }
+        val last = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val reader = mqtt("läsare")
+        val subscribed = Thread { reader.subscribe("hem/#", 0) { topic, m -> Thread.sleep(40); last[topic] = m.payload.size } }.apply { start() }
+        Thread.sleep(150)
+        repeat(12) { sender.publish("hem/$it", byteArrayOf(1), 1, true) }
+        subscribed.join(20_000)
+        for (i in 1..200) if (last.size < 12 || last.values.any { it != 1 }) Thread.sleep(50)
+        assertEquals(List(12) { 1 }, last.values.toList())
+        listOf(sender, reader).forEach { runCatching { it.disconnectForcibly(100, 100) }; runCatching { it.close(true) } }
+    }
+
+    @Test fun databasenVagerSmaTalRatt() {
+        val numbers = kotlinx.serialization.json.JsonArray(List(1_000) { kotlinx.serialization.json.JsonPrimitive(1) })
+        assertTrue("Tusen tal är inte två kilobyte i minnet", weightOf(numbers) > 50_000)
+    }
+
+    @Test fun gammalRostGallerEfterUppdateringen() {
+        val old = "0b8f4c1e-1111-4222-8333-444455556666"
+        val poll = Poll("Glass?", "Ja\nNej", JsonStore(File(temp.root, "roster.json")))
+        poll.vote(old, 1)
+        start(ServerType.POLL) { it.copy(title = "Glass?", text = "Ja\nNej") }
+        fun vote(id: String) = request("POST", "/api/vote?option=0", null, APP_HEADER, "1", "Cookie", "fickserver_rostare=$id").statusCode()
+        assertEquals(400, vote(old.reversed()))
+        assertEquals("Får ändra sin röst men inte rösta igen", 200, vote(old))
+        assertTrue(request("GET", "/api/poll").body().replace(" ", "").contains("\"votes\":[1,0]"))
     }
 }

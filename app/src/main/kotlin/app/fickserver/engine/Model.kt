@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.Closeable
 import java.io.File
 import java.io.IOException
 
@@ -63,6 +64,8 @@ data class ServerConfig(
     val motion: Boolean = false,
     /** Så många minuter efter starten stängs servern av, eller null om den ska vara igång tills någon stoppar den. */
     val stopAfter: Int? = null,
+    /** Telefonen går att ringa, lysa och tala med. Bara Telefonstatus. */
+    val remote: Boolean = false,
     /** Visar en notis när någon ansluter eller gör något. */
     val notify: Boolean = false,
     val autoStart: Boolean = false,
@@ -104,6 +107,16 @@ interface LiveSource {
     val frames: SharedFlow<ByteArray>
 }
 
+/** Det som Telefonstatus kan få telefonen att göra. Svarar false om det inte gick. */
+interface PhoneActions : Closeable {
+    val hasTorch: Boolean
+    val torchOn: Boolean
+    fun ring(): Boolean
+    fun silence()
+    fun torch(on: Boolean): Boolean
+    fun say(text: String): Boolean
+}
+
 /** Allt en server behöver från appen. */
 class ServerEnv(
     val type: ServerType,
@@ -123,6 +136,8 @@ class ServerEnv(
     /** Sant medan servern går att nå från internet. */
     val isPublic: () -> Boolean = { false },
     val motion: MotionLog? = null,
+    /** Null om fjärrkontrollen är avstängd. */
+    val actions: PhoneActions? = null,
 )
 
 interface RunningServer {

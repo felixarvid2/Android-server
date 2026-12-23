@@ -34,6 +34,7 @@ import java.io.OutputStream
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -93,33 +94,81 @@ private fun Route.listing(env: ServerEnv, include: (Entry) -> Boolean) = get("/a
 private const val MAX_FOUND = 500
 private const val MAX_SEARCH_TIME = 8_000L
 
-/** Letar i mappen och alla mappar under den. Alla ord måste finnas i namnet. */
-private fun Route.search(env: ServerEnv, include: (Entry) -> Boolean) = get("/api/search") {
-    if (env.config.onlyReceive) return@get call.refuse(HIDDEN)
-    val start = call.queryPath()
-    val words = call.request.queryParameters["q"].orEmpty().trim().split(' ').filter { it.isNotEmpty() }.take(10)
-    val found = ArrayList<Item>()
-    var more = false
-    if (words.isNotEmpty()) withContext(Dispatchers.IO) {
-        val until = System.currentTimeMillis() + MAX_SEARCH_TIME
+/**
+ * Letar i en mapp och alla mappar under den. Sidan söker på nytt för varje bokstav, så innehållet är kvar i minnet
+ * en kort stund i stället för att läsas från lagringen varje gång.
+ */
+internal class Search(private val storage: Storage, private val include: (Entry) -> Boolean, private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
+    private class Place(val folder: String, val entry: Entry)
+    private class Memory(val start: String, val places: List<Place>, val readAt: Long)
+    class Result(val found: List<Pair<String, Entry>>, val more: Boolean)
+
+    @Volatile private var memory: Memory? = null
+    private val changes = AtomicInteger()
+
+    /** Något har ändrats, så nästa sökning måste läsa om allt. */
+    fun forget() {
+        changes.incrementAndGet()
+        memory = null
+    }
+
+    /** [stillWanted] kastar ett undantag om ingen väntar på svaret längre. */
+    fun find(start: String, words: List<String>, stillWanted: () -> Unit = {}): Result {
+        val found = ArrayList<Pair<String, Entry>>()
+        fun look(place: Place): Boolean {
+            if (words.all { place.entry.name.contains(it, ignoreCase = true) }) found += place.folder to place.entry
+            return found.size <= MAX_FOUND
+        }
+        memory?.takeIf { it.start == start && now() - it.readAt < REMEMBER }?.let { known ->
+            val all = known.places.all(::look)
+            return Result(found.take(MAX_FOUND), !all)
+        }
+
+        val version = changes.get()
+        val began = now()
+        val places = ArrayList<Place>()
+        var enough = false
+        var complete = true
         val queue = ArrayDeque(listOf(start))
-        while (queue.isNotEmpty() && !more) {
-            ensureActive()
+        while (queue.isNotEmpty()) {
+            stillWanted()
             val folder = queue.removeFirst()
             val entries = try {
-                env.files.list(folder)
+                storage.list(folder)
             } catch (_: IOException) {
                 continue
             }
             for (entry in entries.sortedWith(folderOrder)) {
                 if (entry.name.startsWith(".") || !include(entry)) continue
                 if (entry.isDir) queue += childPath(folder, entry.name)
-                if (words.all { entry.name.contains(it, ignoreCase = true) }) found += itemOf(entry, folder)
+                val place = Place(folder, entry)
+                if (places.size < MAX_REMEMBERED) places += place else complete = false
+                if (!enough) enough = !look(place)
             }
-            more = found.size > MAX_FOUND || System.currentTimeMillis() > until
+            // Med tillräckligt många träffar läses resten bara klart om det går fort, för nästa bokstavs skull.
+            val spent = now() - began
+            if (queue.isNotEmpty() && (spent > MAX_SEARCH_TIME || enough && (spent > 300 || !complete))) {
+                complete = false
+                enough = true
+                break
+            }
         }
+        if (complete && version == changes.get()) memory = Memory(start, places, now())
+        return Result(found.take(MAX_FOUND), enough)
     }
-    val body = Listing(start, env.config.allowUpload, env.config.allowDelete, found.take(MAX_FOUND), more = more)
+
+    private companion object {
+        const val REMEMBER = 10_000L
+        const val MAX_REMEMBERED = 50_000
+    }
+}
+
+private fun Route.search(env: ServerEnv, search: Search) = get("/api/search") {
+    if (env.config.onlyReceive) return@get call.refuse(HIDDEN)
+    val start = call.queryPath()
+    val words = call.request.queryParameters["q"].orEmpty().trim().split(' ').filter { it.isNotEmpty() }.take(10)
+    val result = if (words.isEmpty()) Search.Result(emptyList(), false) else withContext(Dispatchers.IO) { search.find(start, words) { ensureActive() } }
+    val body = Listing(start, env.config.allowUpload, env.config.allowDelete, result.found.map { (folder, entry) -> itemOf(entry, folder) }, more = result.more)
     call.respondJson(json.encodeToString(Listing.serializer(), body))
 }
 
@@ -153,7 +202,13 @@ internal fun Route.filesRoutes(env: ServerEnv) {
     val uploads = Uploads(storage)
     get("/") { call.respondPage("files.html") }
     listing(env) { true }
-    search(env) { true }
+    val search = Search(storage, { true })
+    search(env, search)
+    suspend fun change(call: ApplicationCall, problem: String, block: () -> Unit) = try {
+        tryChange(call, problem, block)
+    } finally {
+        search.forget()
+    }
     fileDownload(env)
     thumbnails(env)
     sharedLinkRoutes(env)
@@ -164,17 +219,24 @@ internal fun Route.filesRoutes(env: ServerEnv) {
         if (!env.config.allowUpload || !env.config.allowDelete || env.config.onlyReceive) return@put call.refuse(DELETE_OFF)
         val path = call.queryPath()
         val opened = call.request.queryParameters["modified"]?.toLongOrNull()
+        // En del molnappar vet inte när en fil ändrades. Då är storleken det enda som avslöjar det.
+        val openedSize = call.request.queryParameters["size"]?.toLongOrNull()
         val bytes = call.receiveChannel().readBuffer(MAX_TEXT + 1).readByteArray()
         if (bytes.size > MAX_TEXT) return@put call.respondText("Texten är för lång", status = HttpStatusCode.PayloadTooLarge)
+        // Bryts nätet på vägen kommer bara början fram, och den får inte ersätta hela filen.
+        val length = call.request.contentLength()
+        if (length != null && length != bytes.size.toLong()) return@put call.respondText("Allt kom inte fram", status = HttpStatusCode.BadRequest)
         val saved = try {
             withContext(Dispatchers.IO) {
                 if (storage.stat(path)?.isDir != false) return@withContext null
-                storage.write(path, { it.modified == opened }) { it.write(bytes) }
-                storage.stat(path)
+                var now: Entry? = null
+                storage.write(path, { it.modified == opened && (openedSize == null || it.size == openedSize) }, { now = storage.stat(path) }) { it.write(bytes) }
+                now
             }
         } catch (_: ExistsException) {
             return@put call.respondText("Någon annan har ändrat filen under tiden. Kopiera din text och öppna filen igen.", status = HttpStatusCode.Conflict)
         }
+        search.forget()
         if (saved == null) return@put call.notFound()
         env.log.add(call.client, "ändrade ${saved.name}")
         call.respondJson("""{"modified":${saved.modified},"size":${saved.size}}""")
@@ -214,6 +276,7 @@ internal fun Route.filesRoutes(env: ServerEnv) {
         val result = uploads.receive(folder, name, call.uploadKey(), offset, length, total, call.receiveChannel())
         when (result) {
             is Uploads.Result.Done -> {
+                search.forget()
                 env.log.add(call.client, "laddade upp ${result.name}")
                 // I inlämningsläget skulle "cv (1).pdf" avslöja att det redan finns en cv.pdf.
                 call.respondJson(json.encodeToString(Saved.serializer(), Saved(if (env.config.onlyReceive) name else result.name)))
@@ -271,7 +334,7 @@ private fun ApplicationCall.uploadKey() = request.queryParameters["id"]?.takeIf 
 /** I inlämningsläget hamnar allt i den översta mappen, så att ingen kan leta efter mappar. */
 private fun ApplicationCall.uploadFolder(env: ServerEnv) = if (env.config.onlyReceive) "" else queryPath()
 
-private suspend fun change(call: ApplicationCall, problem: String, block: () -> Unit) {
+private suspend fun tryChange(call: ApplicationCall, problem: String, block: () -> Unit) {
     try {
         withContext(Dispatchers.IO) { block() }
         call.respondJson("{}")
@@ -467,7 +530,7 @@ internal fun zipTo(output: OutputStream, storage: Storage, path: String, chosen:
 internal fun Route.mediaRoutes(env: ServerEnv) {
     get("/") { call.respondPage("media.html") }
     listing(env) { kindOf(it) != "file" }
-    search(env) { kindOf(it) != "file" }
+    search(env, Search(env.files, { kindOf(it) != "file" }))
     fileDownload(env) { kindOf(it) != "file" && !it.name.startsWith(".") }
     thumbnails(env)
 }

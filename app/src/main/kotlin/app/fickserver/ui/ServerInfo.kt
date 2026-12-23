@@ -89,7 +89,7 @@ private val infos = mapOf(
     ),
     ServerType.STATUS to ServerInfo(
         "Telefonstatus", "Batteri, lagring och temperatur", Arts.status, Color(0xFFA9E07A), Color(0xFF3C7A0A),
-        "Håll koll på en telefon som sitter uppsatt någonstans. Värdena finns också som JSON för till exempel Home Assistant.",
+        "Håll koll på en telefon som sitter uppsatt någonstans. Med Fjärrkontroll går den också att ringa, lysa och tala med. Allt finns som JSON för till exempel Home Assistant.",
         listOf(SAME_WIFI, OPEN_ADDRESS),
     ),
     ServerType.WEBHOOK to ServerInfo(

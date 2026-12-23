@@ -14,15 +14,25 @@ dl > .wide { grid-column: span 2; }
 .meter { height: 14px; margin-top: 14px; border-radius: 7px; overflow: hidden; background: var(--line); }
 .meter i { display: block; height: 100%; min-width: 14px; border-radius: 7px; background: var(--lit); transition: width .4s; }
 .meter.low i { background: #ff7a66; }
+#remote { display: grid; gap: 12px; margin: 0 0 28px; }
+#remote div { display: flex; flex-wrap: wrap; gap: 8px; }
+#remote button { flex: 1 1 140px; }
+#remote form button { flex: 0 0 auto; }
+#remote input { flex: 1 1 200px; width: auto; min-width: 0; }
 </style>
 </head>
 <body data-server="status">
 <header class="bar"><div><h1>Telefonstatus</h1></div></header>
 <main>
   <p id="error" class="notice error" role="alert" hidden></p>
+  <section id="remote" hidden>
+    <div><button id="ring">Ring telefonen</button><button id="quiet" class="quiet">Tysta</button><button id="torch" class="quiet" hidden aria-pressed="false">Tänd ficklampan</button></div>
+    <form><div><input id="text" type="text" maxlength="500" autocomplete="off" placeholder="Något telefonen ska säga" aria-label="Text som telefonen läser upp"><button class="quiet">Läs upp</button></div></form>
+  </section>
   <dl id="values"></dl>
   <h2>För smarta hem</h2>
   <p>Samma värden finns som JSON på <a href="/api/status">/api/status</a>. Har servern en kod skickar du den i rubriken Authorization: Bearer.</p>
+  <p id="how" hidden>Styr telefonen med POST till /api/ring, /api/tyst, /api/ficklampa?pa=1 och /api/sag?text=Hej. Koden behövs i samma rubrik, och utan kod räcker rubriken X-Fickserver: 1.</p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -53,9 +63,30 @@ async function load() {
       }
       return box;
     }));
-    fail("");
+    $("remote").hidden = $("how").hidden = !data.fjarrkontroll;
+    showTorch(data.ficklampa);
+    // Ett fel från en knapp ska hinna läsas.
+    if (Date.now() > readUntil) fail("");
   } catch { fail(gone); }
 }
+let lit = false, readUntil = 0;
+const showTorch = on => { $("torch").hidden = typeof on !== "boolean"; lit = !!on; $("torch").textContent = lit ? "Släck ficklampan" : "Tänd ficklampan"; $("torch").ariaPressed = lit; };
+async function act(what) {
+  try {
+    const answer = await send("POST", "/api/" + what);
+    readUntil = answer.ok ? 0 : Date.now() + 8000;
+    fail(answer.ok ? "" : await answer.text());
+    return answer.ok;
+  } catch { fail(gone); }
+}
+$("ring").onclick = () => act("ring");
+$("quiet").onclick = () => act("tyst");
+$("torch").onclick = async () => { const on = !lit; if (await act("ficklampa?pa=" + (on ? 1 : 0))) showTorch(on); };
+document.querySelector("form").onsubmit = async e => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (text && await act("sag?text=" + encodeURIComponent(text))) $("text").value = "";
+};
 load(); setInterval(() => { if (!document.hidden) load(); }, 5000);
 </script>
 </body>

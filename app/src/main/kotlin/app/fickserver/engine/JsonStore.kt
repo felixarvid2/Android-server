@@ -1,6 +1,8 @@
 package app.fickserver.engine
 
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -8,8 +10,12 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 
-/** Räknas på varje post, för även en tom tar plats i minnet. */
-private const val OVERHEAD = 200
+/** Ungefär hur mycket ett värde tar i minnet. Små tal och tomma listor tar mycket mer plats där än som text. */
+internal fun weightOf(value: JsonElement): Long = when (value) {
+    is JsonPrimitive -> 60L + value.content.length
+    is JsonArray -> 60L + value.sumOf { 8 + weightOf(it) }
+    is JsonObject -> 100L + value.entries.sumOf { (key, child) -> 60 + key.length + weightOf(child) }
+}
 
 internal class StoreFullException : IOException("Databasen är full. Ta bort något först.")
 
@@ -17,21 +23,16 @@ internal class StoreFullException : IOException("Databasen är full. Ta bort nå
  * Små samlingar av JSON-objekt som hålls i minnet. Varje ändring läggs sist i en loggfil, så att det går lika
  * fort hur mycket som än är sparat. När loggen har vuxit skrivs allt samlat och loggen börjar om.
  */
-internal class JsonStore(private val file: File?, private val limit: Long = 40_000_000) {
+internal class JsonStore(private val file: File?, private val limit: Long = 80_000_000) {
     private class Items {
         val map = LinkedHashMap<String, JsonObject>()
-        private val sizes = HashMap<String, Int>()
         var lastId = 0L
 
         /** Hela samlingen som text, sparad tills något ändras. */
         var text: String? = null
 
-        fun sizeOf(id: String) = sizes[id] ?: 0
-        fun remove(id: String) = sizes.remove(id).also { map.remove(id) } ?: 0
-
-        fun put(id: String, value: JsonObject, size: Int) {
+        fun put(id: String, value: JsonObject) {
             map[id] = value
-            sizes[id] = size
             // Ett påhittat jättetal får inte göra slut på numren.
             id.toLongOrNull()?.let { if (it > lastId && it < 1_000_000_000_000_000) lastId = it }
             text = null
@@ -59,7 +60,7 @@ internal class JsonStore(private val file: File?, private val limit: Long = 40_0
     private fun loadAll(file: File) = try {
         (json.parseToJsonElement(file.readText()) as JsonObject).forEach { (name, items) ->
             val target = Items()
-            (items as JsonObject).forEach { (id, value) -> add(target, id, value as JsonObject, value.toString().length) }
+            (items as JsonObject).forEach { (id, value) -> add(target, id, value as JsonObject) }
             data[name] = target
         }
     } catch (e: Exception) {
@@ -87,22 +88,21 @@ internal class JsonStore(private val file: File?, private val limit: Long = 40_0
             val name = (change["n"] as? JsonPrimitive)?.content ?: break
             val id = (change["i"] as? JsonPrimitive)?.content ?: break
             when (val value = change["v"]) {
-                is JsonObject -> add(data.getOrPut(name) { Items() }, id, value, line.length)
+                is JsonObject -> add(data.getOrPut(name) { Items() }, id, value)
                 else -> forget(name, id)
             }
             journalSize += line.toByteArray().size + 1
         }
     }
 
-    private fun add(items: Items, id: String, value: JsonObject, size: Int) {
-        used += size + OVERHEAD - items.sizeOf(id)
-        items.put(id, value, size + OVERHEAD)
+    private fun add(items: Items, id: String, value: JsonObject) {
+        used += weightOf(value) - (items.map[id]?.let(::weightOf) ?: 0)
+        items.put(id, value)
     }
 
     private fun forget(name: String, id: String): Boolean {
         val items = data[name] ?: return false
-        if (id !in items.map) return false
-        used -= items.remove(id)
+        used -= weightOf(items.map.remove(id) ?: return false)
         items.text = null
         if (items.map.isEmpty()) data.remove(name)
         return true
@@ -132,11 +132,10 @@ internal class JsonStore(private val file: File?, private val limit: Long = 40_0
         val key = id ?: ((data[name]?.lastId ?: 0) + 1).toString()
         val stored = JsonObject(mapOf("id" to JsonPrimitive(key)) + value.filterKeys { it != "id" })
         // Först på disk och sedan i minnet, så att de aldrig säger olika saker om disken är full.
-        val line = line(name, key, stored)
-        val more = line.size + OVERHEAD - (data[name]?.sizeOf(key) ?: 0)
+        val more = weightOf(stored) - (data[name]?.map?.get(key)?.let(::weightOf) ?: 0)
         if (more > 0 && used + more > limit) throw StoreFullException()
-        write(line)
-        add(data.getOrPut(name) { Items() }, key, stored, line.size)
+        write(line(name, key, stored))
+        add(data.getOrPut(name) { Items() }, key, stored)
         compactIfNeeded()
         return stored
     }

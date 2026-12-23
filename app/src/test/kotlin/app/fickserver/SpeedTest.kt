@@ -78,6 +78,14 @@ class SpeedTest {
         }
     }
 
+    @Test fun sokning() {
+        val root = File(temp.root, "arkiv")
+        repeat(200) { m -> File(root, "mapp $m").mkdirs(); repeat(100) { File(root, "mapp $m/bild ${m * 100 + it}.jpg").writeText("x") } }
+        // Varje bokstav man skriver är en ny sökning.
+        val words = "bild 1234".let { all -> (3..all.length).map { all.take(it).replace(" ", "%20") } }
+        server(ServerType.FILES, root) { measure("sok bland 20 000 filer, nasta bokstav", 30) { get("/api/search?path=&q=${words[Math.floorMod(it, words.size)]}") } }
+    }
+
     @Test fun sidor() = server(ServerType.FILES, File(temp.root, "sidor").apply { mkdirs() }) {
         measure("sida: startsidan", 500) { get("/") }
         measure("sida: typsnitt", 500) { get("/_fickserver/font-400.woff2") }

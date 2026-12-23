@@ -15,7 +15,7 @@ import kotlin.concurrent.thread
 private const val MAX_PACKET = 1024 * 1024
 private const val MAX_CLIENTS = 100
 private const val MAX_FILTERS = 5_000
-private const val MAX_RETAINED = 20_000_000L
+private const val MAX_RETAINED = 24_000_000L
 private const val MAX_QUEUED = 4_000_000
 
 /** Trädet gås igenom nivå för nivå, så ett ämne med tusentals snedstreck skulle göra slut på stacken. */
@@ -54,7 +54,7 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
                     continue
                 }
                 sockets += socket
-                thread(name = "mqtt-klient", isDaemon = true) {
+                val client = Thread {
                     try {
                         socket.use { Client(it).run() }
                     } catch (_: IOException) {
@@ -65,6 +65,13 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
                     } finally {
                         sockets -= socket
                     }
+                }.apply { name = "mqtt-klient"; isDaemon = true }
+                try {
+                    client.start()
+                } catch (_: Throwable) {
+                    // Slut på minne eller trådar. Den här får försöka igen, men servern måste fortsätta ta emot.
+                    sockets -= socket
+                    runCatching { socket.close() }
                 }
             }
         }
@@ -76,18 +83,35 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
     }
 
     private fun publish(topic: String, payload: ByteArray, qos: Int, retain: Boolean) {
-        if (retain) {
-            synchronized(retained) {
-                val others = retainedSize - (retained[topic]?.payload?.size ?: 0)
-                val fits = others + payload.size <= MAX_RETAINED && (retained.containsKey(topic) || retained.size < 5_000)
-                if (payload.isEmpty()) retained.remove(topic) else if (fits) retained[topic] = Retained(payload, qos)
-                if (payload.isEmpty()) retainedSize = others else if (fits) retainedSize = others + payload.size
-                if (payload.isNotEmpty() && fits == wasFull) {
-                    wasFull = !fits
-                    if (wasFull) env.log.note("har inte plats för fler sparade meddelanden")
-                }
-            }
+        if (!retain) return deliver(topic, payload, qos)
+        // Sparas och skickas i ett svep, så att en ny prenumerant aldrig får det gamla värdet efter det nya.
+        synchronized(retained) {
+            save(topic, payload, qos)
+            deliver(topic, payload, qos)
         }
+    }
+
+    private fun weight(topic: String, payload: ByteArray) = payload.size + topic.length * 2 + 200
+
+    private fun save(topic: String, payload: ByteArray, qos: Int) {
+        val others = retainedSize - (retained[topic]?.let { weight(topic, it.payload) } ?: 0)
+        if (payload.isEmpty()) {
+            retained.remove(topic)
+            retainedSize = others
+            return
+        }
+        val fits = others + weight(topic, payload) <= MAX_RETAINED && (retained.containsKey(topic) || retained.size < 5_000)
+        if (fits) {
+            retained[topic] = Retained(payload, qos)
+            retainedSize = others + weight(topic, payload)
+        }
+        if (fits == wasFull) {
+            wasFull = !fits
+            if (wasFull) env.log.note("har inte plats för fler sparade meddelanden")
+        }
+    }
+
+    private fun deliver(topic: String, payload: ByteArray, qos: Int) {
         // Alla som får meddelandet utan kvittens får exakt samma byte, så de görs bara en gång.
         val plain by lazy(LazyThreadSafetyMode.NONE) { message(topic, payload, 0, 0, retain = false) }
         subscriptions.find(topic).forEach { (client, wanted) ->
@@ -201,10 +225,13 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
                     }
                     enqueue(packet(0x90, short(packetId) + granted.map { it.second.toByte() }.toByteArray()))
                     granted.forEach { (filter, qos) ->
-                        retained.forEach { (topic, saved) ->
+                        retained.keys.forEach { topic ->
                             if (!matches(filter, topic)) return@forEach
                             waitForRoom()
-                            send(topic, saved.payload, minOf(qos, saved.qos), retain = true)
+                            // Värdet kan ha ändrats medan vi väntade.
+                            synchronized(retained) {
+                                retained[topic]?.let { send(topic, it.payload, minOf(qos, it.qos), retain = true) }
+                            }
                         }
                     }
                 }

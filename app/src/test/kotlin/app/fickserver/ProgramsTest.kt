@@ -319,6 +319,10 @@ class ProgramsTest {
         assertEquals(0, seen.size)
         assertTrue(raw(open, "${socket}Origin: http://192.168.1.5:9001\n\n").startsWith("HTTP/1.1 101"))
         assertTrue(raw(open, "GET / HTTP/1.1\nHost: x\nOrigin: https://annan.example\n\n").contains("ok:"))
+        // Giteas formulär säger inte varifrån de kommer.
+        assertTrue(raw(open, "POST /x HTTP/1.1\nHost: x\nOrigin: null\nContent-Length: 1\n\na").contains("ok:a"))
+        assertTrue(raw(open, "POST /x HTTP/1.1\nHost: x\nOrigin: null\nSec-Fetch-Site: cross-site\nContent-Length: 0\n\n").startsWith("HTTP/1.1 403"))
+        assertTrue(raw(open, "${socket}Origin: null\n\n").startsWith("HTTP/1.1 403"))
     }
 
     @Test fun grinden_sager_till_nar_programmet_ar_nere() {

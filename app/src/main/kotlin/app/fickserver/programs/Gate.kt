@@ -78,7 +78,8 @@ class Gate(
                 open += client
                 try {
                     threads.execute { serve(client) }
-                } catch (_: RejectedExecutionException) {
+                } catch (_: Throwable) {
+                    // Stängd, eller slut på minne eller trådar. Nästa anslutning kan gå bättre.
                     finished(client)
                 }
             }
@@ -134,6 +135,9 @@ class Gate(
     private fun isForeign(head: Head): Boolean {
         val origin = head["Origin"]?.substringAfter("://") ?: return false
         if (head["Upgrade"] == null && head.method in setOf("GET", "HEAD", "OPTIONS")) return false
+        // Sidor som inte vill berätta varifrån man kommer, till exempel Gitea, skickar "null" även från sina egna formulär.
+        // Kakan följer inte med från andra webbplatser, så med kod är det ofarligt. En WebSocket säger alltid rätt adress.
+        if (head["Origin"] == "null" && head["Upgrade"] == null) return head["Sec-Fetch-Site"] in setOf("cross-site", "same-site")
         if (password != null && head["Authorization"]?.startsWith("Bearer ", ignoreCase = true) == true) return false
         return !origin.equals(head["Host"], ignoreCase = true) && !origin.equals(head["X-Forwarded-Host"], ignoreCase = true)
     }

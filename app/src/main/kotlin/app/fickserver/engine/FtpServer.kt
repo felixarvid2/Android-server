@@ -46,7 +46,7 @@ internal class FtpServer(private val env: ServerEnv) : RunningServer {
                     continue
                 }
                 clients += socket
-                thread(name = "ftp-klient", isDaemon = true) {
+                val client = Thread {
                     try {
                         socket.use { FtpSession(env, guard, it).run() }
                     } catch (_: IOException) {
@@ -57,6 +57,13 @@ internal class FtpServer(private val env: ServerEnv) : RunningServer {
                     } finally {
                         clients -= socket
                     }
+                }.apply { name = "ftp-klient"; isDaemon = true }
+                try {
+                    client.start()
+                } catch (_: Throwable) {
+                    // Slut på minne eller trådar. Den här får försöka igen, men servern måste fortsätta ta emot.
+                    clients -= socket
+                    runCatching { socket.close() }
                 }
             }
         }

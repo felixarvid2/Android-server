@@ -30,6 +30,7 @@ Flera kan vara igång samtidigt. Det som kan visa något privat har en kod från
 - **Visa bilder på tv:n.** Slå på *Visa på tv*, så hittar tv-apparater med DLNA telefonen själva.
 - **Vakta ett rum.** Kamerans rörelsevakt sparar en bild när något rör sig.
 - **Få veta när något händer.** *Säg till när något händer* ger en notis när någon ansluter, lämnar en fil eller rör sig framför kameran.
+- **Hitta och styr telefonen.** Med *Fjärrkontroll* i Telefonstatus går det att ringa telefonen även när den är tyst, tända ficklampan och få en text uppläst. Samma sak går att anropa från Home Assistant.
 - **Dela från andra appar.** Välj Fickserver i Androids delningsruta, så startar servern med filen. En text eller länk kan också hamna på Anslagstavlan.
 - **Lägg upp en hel webbplats.** Ladda upp den som en zip-fil.
 - **Stäng av i tid.** Varje server kan stänga av sig själv efter en stund, och en snabbknapp i telefonens panel startar och stoppar utan att appen öppnas.

@@ -153,15 +153,16 @@ class ExistsException : IOException("Filen finns redan")
 
 /**
  * Skriver en fil så att den gamla finns kvar, orörd, om något går fel på vägen. [mayReplace] avgör om det som
- * ligger på platsen när allt har kommit fram får ersättas.
+ * ligger på platsen när allt har kommit fram får ersättas. [onSaved] körs innan någon annan hinner ändra filen.
  */
-inline fun Storage.write(path: String, mayReplace: (Entry) -> Boolean = { true }, block: (OutputStream) -> Unit) {
+inline fun Storage.write(path: String, mayReplace: (Entry) -> Boolean = { true }, onSaved: () -> Unit = {}, block: (OutputStream) -> Unit) {
     val partial = childPath(parentPath(path), partialName(UUID.randomUUID().toString()))
     try {
         create(partial).use(block)
         synchronized(naming) {
             stat(path)?.let { if (!mayReplace(it)) throw ExistsException() }
             finish(partial, path)
+            onSaved()
         }
     } catch (e: UnfinishedException) {
         throw e

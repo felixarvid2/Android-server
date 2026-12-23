@@ -229,6 +229,8 @@ async function share(item) {
   });
 }
 
+/** Sant medan en öppnad text har ändrats men inte sparats. */
+let unsaved = () => false;
 const isText = item => !item.dir && item.size < 1e6 && /\.(txt|md|csv|tsv|json|xml|ya?ml|ini|conf|cfg|log|srt|vtt|html?|css|js|ts|py|sh|kt|java|c|h|sql|toml|env|bat)$/i.test(item.name);
 async function edit(item) {
   const p = full(item);
@@ -241,26 +243,28 @@ async function edit(item) {
   } catch (e) { return fail(reason(e)); }
   // Textrutan har alltid bara \n. Windows-filer ska få tillbaka sina radslut.
   const windows = text.includes("\r\n");
-  let modified = item.modified;
+  const mixed = /\r(?!\n)/.test(text) || windows && /(^|[^\r])\n/.test(text);
+  let { modified, size: length } = item;
   await sheet(item.name, (box, close) => {
     box.classList.add("editor");
     const area = el("textarea", { value: text, spellcheck: false, ariaLabel: item.name });
     let saved = area.value;
-    const status = el("span", { className: "soft", role: "status" });
+    const status = el("span", { className: "soft", role: "status", textContent: mixed ? "Filen har olika sorters radbrytningar. De blir likadana när du sparar." : "" });
+    unsaved = () => area.value !== saved;
     const save = el("button", { textContent: "Spara", onclick: async () => {
       const now = area.value;
       save.disabled = true;
       status.className = "soft"; status.textContent = "Sparar";
       try {
-        const answer = await send("PUT", `/api/text?path=${q(p)}&modified=${modified}`, windows ? now.replaceAll("\n", "\r\n") : now);
+        const answer = await send("PUT", `/api/text?path=${q(p)}&modified=${modified}&size=${length}`, windows ? now.replaceAll("\n", "\r\n") : now);
         if (!answer.ok) throw new Error(answer.status === 401 ? "Logga in igen i en annan flik." : await answer.text());
-        modified = (await answer.json()).modified;
+        ({ modified, size: length } = await answer.json());
         saved = now;
         status.textContent = "Sparat";
       } catch (e) { status.className = "error"; status.textContent = reason(e); }
       save.disabled = false;
     } });
-    const leave = () => { if (area.value === saved || confirm("Stänga utan att spara?")) close(); };
+    const leave = () => { if (!unsaved() || confirm("Stänga utan att spara?")) close(); };
     area.oninput = () => { status.textContent = ""; };
     box.oncancel = e => { e.preventDefault(); leave(); };
     box.onkeydown = e => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save.click(); } };
@@ -268,6 +272,7 @@ async function edit(item) {
     // Ett tryck utanför får inte kasta det man har skrivit.
     requestAnimationFrame(() => { box.onclick = null; area.focus(); area.setSelectionRange(0, 0); });
   });
+  unsaved = () => false;
   load();
 }
 
@@ -440,7 +445,7 @@ addEventListener("drop", async e => {
   } catch { fail("Mappen kunde inte läsas."); }
 });
 addEventListener("paste", e => { if (data.canUpload && e.clipboardData.files.length) uploadAll(plain(e.clipboardData.files)); });
-addEventListener("beforeunload", e => { if (busy) e.preventDefault(); });
+addEventListener("beforeunload", e => { if (busy || unsaved()) e.preventDefault(); });
 
 let typing;
 $("search").oninput = () => { clearTimeout(typing); typing = setTimeout(load, 250); };

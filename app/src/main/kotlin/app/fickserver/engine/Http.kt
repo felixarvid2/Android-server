@@ -167,7 +167,7 @@ internal fun isHomeName(host: String?): Boolean {
     if (name.startsWith("[")) return true
     val plain = name.substringBefore(':').removeSuffix(".")
     return '.' !in plain || plain.all { it == '.' || it.isDigit() } ||
-        listOf(".local", ".localhost", ".lan", ".home", ".internal", ".home.arpa", ".ts.net").any(plain::endsWith)
+        listOf(".local", ".localhost", ".lan", ".home", ".internal", ".home.arpa", ".localdomain", ".fritz.box", ".attlocal.net", ".mshome.net", ".ts.net").any(plain::endsWith)
 }
 
 /** Bara precis det som inloggningen behöver släpps in utan kod. Resten av adresserna under [INTERNAL] kan vara vanliga filer. */

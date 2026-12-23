@@ -488,6 +488,10 @@ private fun Options(
             if (config.publicBy == null) "Tv-apparater på samma wifi hittar bilderna, utan kod" else "Pausat så länge servern nås från internet", config.tv,
         ) { on -> configure { it.copy(tv = on) } }
     }
+    if (type == ServerType.STATUS) {
+        RowDivider()
+        SwitchRow(R.drawable.ic_sliders, "Fjärrkontroll", "Ring telefonen, tänd ficklampan och läs upp text från sidan", config.remote) { on -> configure { it.copy(remote = on) } }
+    }
     if (type == ServerType.CAMERA) {
         RowDivider()
         SwitchRow(R.drawable.ic_motion, "Rörelsevakt", "Sparar en bild när något rör sig", config.motion) { on -> configure { it.copy(motion = on) } }

@@ -6,6 +6,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.header
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
 import io.ktor.server.request.receiveChannel
@@ -31,6 +32,7 @@ import kotlinx.io.readByteArray
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -102,7 +104,7 @@ internal class Poll(question: String, options: String, private val store: JsonSt
 
     fun voteOf(voter: String) = optionOf(store.get(VOTES, voter))
 
-    val voters get() = store.count(VOTES)
+    val voters @Synchronized get() = counts.sum()
 
     @Synchronized
     fun vote(voter: String, option: Int) {
@@ -121,7 +123,10 @@ internal fun Route.pollRoutes(env: ServerEnv) {
     val poll = Poll(env.config.title, env.config.text, JsonStore(env.dataDir?.let { File(it, "roster.json") }))
     // Numret är signerat, så att ingen kan hitta på egna och rösta hur många gånger som helst med ett enda skript.
     fun sign(id: String) = "$id.${loginToken(env.secret, "rost", id).take(32)}"
-    fun voter(call: ApplicationCall) = call.request.cookies[VOTER]?.let { cookie -> cookie.substringBefore('.').takeIf { sameSecret(cookie, sign(it)) } }
+    // Nummer från tiden före signaturen gäller bara för den som redan har röstat.
+    fun voter(call: ApplicationCall) = call.request.cookies[VOTER]?.let { cookie ->
+        cookie.substringBefore('.').takeIf { sameSecret(cookie, sign(it)) || poll.voteOf(cookie) != null }
+    }
 
     get("/") {
         if (voter(call) == null) call.response.cookies.append(
@@ -185,7 +190,35 @@ internal fun Route.statusRoutes(env: ServerEnv) {
     get("/") { call.respondPage("status.html") }
     get("/api/status") {
         call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
-        call.respondJson(JsonObject(withContext(Dispatchers.IO) { env.status() }).toString())
+        val remote = env.actions?.let { mapOf("fjarrkontroll" to JsonPrimitive(true), "ficklampa" to if (it.hasTorch) JsonPrimitive(it.torchOn) else JsonNull) }.orEmpty()
+        call.respondJson(JsonObject(withContext(Dispatchers.IO) { env.status() } + remote).toString())
+    }
+    post("/api/{what}") {
+        // Ett eget program skickar koden i Authorization. En främmande webbsida kan inte göra något av det här.
+        if (call.request.header(HttpHeaders.Authorization) == null && call.rejectForeign()) return@post
+        val phone = env.actions ?: return@post call.respondText("Slå på Fjärrkontroll i appen först", status = HttpStatusCode.Forbidden)
+        val query = call.request.queryParameters
+        val done = withContext(Dispatchers.IO) {
+            when (call.parameters["what"]) {
+                "ring" -> phone.ring().also { env.log.add(call.client, "ringde på telefonen") }
+                "tyst" -> true.also { phone.silence() }
+                "ficklampa" -> when (query["pa"]) {
+                    "1", "true" -> phone.torch(true)
+                    "0", "false" -> phone.torch(false)
+                    else -> phone.torch(!phone.torchOn)
+                }.also { env.log.add(call.client, "ändrade ficklampan") }
+                "sag" -> {
+                    val text = (query["text"] ?: call.bodyText(2_000)).trim().take(500)
+                    text.isNotEmpty() && phone.say(text).also { env.log.add(call.client, "läste upp ”${text.take(60)}”") }
+                }
+                else -> null
+            }
+        }
+        when (done) {
+            null -> call.respondText("Finns inte", status = HttpStatusCode.NotFound)
+            true -> call.respondJson("{}")
+            false -> call.respondText("Telefonen kunde inte göra det just nu", status = HttpStatusCode.Conflict)
+        }
     }
 }
 
