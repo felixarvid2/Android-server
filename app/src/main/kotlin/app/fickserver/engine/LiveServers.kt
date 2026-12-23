@@ -215,9 +215,17 @@ internal fun Route.apiRoutes(env: ServerEnv) {
 
     suspend fun save(call: ApplicationCall, status: HttpStatusCode) {
         call.allowAnyOrigin()
+        // En sida från en annan server i telefonen kan skicka formulär med besökarens kaka. Den kan inte sätta egna rubriker.
+        if (call.fromOtherSite() && call.request.header(HttpHeaders.Authorization) == null && call.request.header(APP_HEADER) == null && env.config.password != null) {
+            return call.problem(HttpStatusCode.Forbidden, "Skicka koden i Authorization")
+        }
         val name = call.parameters["name"]!!
         val value = call.readObject() ?: return
-        val stored = withContext(Dispatchers.IO) { store.put(name, call.parameters["id"], value) }
+        val stored = try {
+            withContext(Dispatchers.IO) { store.put(name, call.parameters["id"], value) }
+        } catch (e: StoreFullException) {
+            return call.problem(HttpStatusCode.InsufficientStorage, e.message!!)
+        }
         env.log.add(call.client, "sparade i $name")
         call.respondJson(stored.toString(), status)
     }

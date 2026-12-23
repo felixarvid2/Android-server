@@ -151,5 +151,10 @@ class Thumbnails(private val context: Context, private val storage: Storage, pri
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample(options.outWidth, options.outHeight) })
     }
 
-    private fun sample(width: Int, height: Int) = (minOf(width, height) / SIZE).coerceAtLeast(1)
+    /** Så mycket som bilden kan krympas direkt vid läsningen. Även en extremt smal bild får högst fyra miljoner punkter. */
+    private fun sample(width: Int, height: Int): Int {
+        var step = (minOf(width, height) / SIZE).coerceAtLeast(1)
+        while ((width / step).toLong() * (height / step) > 4_000_000) step++
+        return step
+    }
 }

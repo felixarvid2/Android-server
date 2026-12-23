@@ -102,6 +102,8 @@ internal class Poll(question: String, options: String, private val store: JsonSt
 
     fun voteOf(voter: String) = optionOf(store.get(VOTES, voter))
 
+    val voters get() = store.count(VOTES)
+
     @Synchronized
     fun vote(voter: String, option: Int) {
         val before = voteOf(voter)
@@ -112,15 +114,18 @@ internal class Poll(question: String, options: String, private val store: JsonSt
 }
 
 private const val VOTES = "roster"
+private const val MAX_VOTERS = 10_000
 private const val VOTER = "fickserver_rostare"
 
 internal fun Route.pollRoutes(env: ServerEnv) {
     val poll = Poll(env.config.title, env.config.text, JsonStore(env.dataDir?.let { File(it, "roster.json") }))
-    fun voter(call: ApplicationCall) = call.request.cookies[VOTER]?.takeIf { it.length == 36 }
+    // Numret är signerat, så att ingen kan hitta på egna och rösta hur många gånger som helst med ett enda skript.
+    fun sign(id: String) = "$id.${loginToken(env.secret, "rost", id).take(32)}"
+    fun voter(call: ApplicationCall) = call.request.cookies[VOTER]?.let { cookie -> cookie.substringBefore('.').takeIf { sameSecret(cookie, sign(it)) } }
 
     get("/") {
         if (voter(call) == null) call.response.cookies.append(
-            Cookie(VOTER, UUID.randomUUID().toString(), path = "/", httpOnly = true, maxAge = 365 * 24 * 3600, extensions = mapOf("SameSite" to "Lax")),
+            Cookie(VOTER, sign(UUID.randomUUID().toString()), path = "/", httpOnly = true, maxAge = 365 * 24 * 3600, extensions = mapOf("SameSite" to "Lax")),
         )
         call.respondPage("poll.html", mapOf("title" to poll.question))
     }
@@ -133,6 +138,7 @@ internal fun Route.pollRoutes(env: ServerEnv) {
         val voter = voter(call) ?: return@post call.respondText("Tillåt kakor för att rösta", status = HttpStatusCode.BadRequest)
         val option = call.request.queryParameters["option"]?.toIntOrNull()?.takeIf { it in poll.options.indices }
             ?: return@post call.respondText("Alternativet finns inte", status = HttpStatusCode.BadRequest)
+        if (poll.voteOf(voter) == null && poll.voters >= MAX_VOTERS) return@post call.respondText("Omröstningen är full", status = HttpStatusCode.InsufficientStorage)
         withContext(Dispatchers.IO) { poll.vote(voter, option) }
         env.log.add(call.client, "röstade")
         call.respondJson("{}")
@@ -189,10 +195,13 @@ internal fun Route.statusRoutes(env: ServerEnv) {
 private class Hook(
     val id: Long, val time: Long, val client: String, val method: String, val url: String,
     val headers: List<List<String>>, val body: String, val truncated: Boolean,
-)
+) {
+    val weight get() = body.length + url.length + headers.sumOf { (name, value) -> name.length + value.length }
+}
 
 private const val HOOK_LIST = "/api/anrop"
 private const val MAX_HOOK = 64 * 1024L
+private const val MAX_HOOK_HEADERS = 16 * 1024
 
 /** Den som skickar en webhook kan sällan ange en kod, så allt utom listan med anrop är öppet. */
 internal fun isHook(call: ApplicationCall): Boolean {
@@ -222,14 +231,16 @@ internal fun Route.webhookRoutes(env: ServerEnv) {
             if (!isHook(call)) return@handle call.respondText("Skicka till en egen adress, till exempel /hook", status = HttpStatusCode.MethodNotAllowed)
             val body = if (call.request.httpMethod == HttpMethod.Get) ByteArray(0) else call.receiveChannel().readBuffer(MAX_HOOK + 1).readByteArray()
             val text = body.copyOf(minOf(body.size, MAX_HOOK.toInt())).decodeToString()
-            val headers = call.request.headers.entries().flatMap { (name, values) -> values.map { listOf(name, it) } }
+            var room = MAX_HOOK_HEADERS
+            val headers = call.request.headers.entries().flatMap { (name, values) -> values.map { listOf(name.take(200), it.take(4_000)) } }
+                .takeWhile { (name, value) -> room -= name.length + value.length; room >= 0 }
             synchronized(hooks) {
                 hooks.addFirst(
-                    Hook(nextId++, System.currentTimeMillis(), call.client, call.request.httpMethod.value, call.request.uri, headers, text, body.size > MAX_HOOK),
+                    Hook(nextId++, System.currentTimeMillis(), call.client, call.request.httpMethod.value.take(20), call.request.uri.take(4_000), headers, text, body.size > MAX_HOOK),
                 )
                 // Mottagaren är öppen för alla, så minnet måste ha ett tak.
-                stored += text.length
-                while (hooks.size > 100 || stored > 2_000_000) stored -= hooks.removeLast().body.length
+                stored += hooks.first().weight
+                while (hooks.size > 100 || stored > 2_000_000) stored -= hooks.removeLast().weight
             }
             env.log.add(call.client, "skickade ${call.request.httpMethod.value} ${call.request.path().take(60)}")
             call.respondText("OK")

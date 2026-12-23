@@ -11,6 +11,7 @@ import io.ktor.http.decodeURLPart
 import io.ktor.http.defaultForFilePath
 import io.ktor.http.encodeURLPathPart
 import io.ktor.http.headersOf
+import io.ktor.http.parseQueryString
 import io.ktor.http.withCharset
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationCallPipeline
@@ -26,7 +27,7 @@ import io.ktor.server.request.accept
 import io.ktor.server.request.header
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
-import io.ktor.server.request.receiveParameters
+import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
@@ -38,10 +39,12 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
 import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readBuffer
 import io.ktor.utils.io.writeFully
 import io.ktor.utils.io.writer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.io.readByteArray
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
@@ -98,6 +101,20 @@ internal fun startHttp(
             maxFrameSize = 64 * 1024
         }
         intercept(ApplicationCallPipeline.Plugins) {
+            if (HomeNetwork.isOutsider(call.peer)) {
+                call.respondText("", status = HttpStatusCode.Forbidden)
+                return@intercept finish()
+            }
+            // En adress utan inledande snedstreck finns bara i egenhändigt skrivna anrop, och kan tolkas olika av olika delar.
+            if (!call.request.path().startsWith("/") && call.request.httpMethod != HttpMethod.Options) {
+                call.respondText("Ogiltig adress", status = HttpStatusCode.BadRequest)
+                return@intercept finish()
+            }
+            // Utan kod är adressen det enda skyddet mot en webbsida som låtsas att dess eget namn leder till telefonen.
+            if (auth.isOff && env.type != ServerType.WEBSITE && !env.isPublic() && !isHomeName(call.request.header(HttpHeaders.Host))) {
+                call.respondText("Öppna sidan med telefonens ip-adress i stället.", status = HttpStatusCode.Forbidden)
+                return@intercept finish()
+            }
             val asset = isPublicAsset(call)
             if (!asset) env.log.seen(call.client)
             call.response.header("X-Content-Type-Options", "nosniff")
@@ -139,9 +156,18 @@ internal fun startHttp(
  * skrivas på många sätt, till exempel med %61 i stället för a. Null om den inte går att tolka.
  */
 internal val ApplicationCall.pathParts: List<String>? get() = try {
-    request.path().split('/').drop(1).map { it.decodeURLPart() }
+    request.path().takeIf { it.startsWith("/") }?.split('/')?.drop(1)?.map { it.decodeURLPart() }
 } catch (_: URLDecodeException) {
     null
+}
+
+/** Sant för ip-adresser och namn som bara kan finnas på det egna nätverket. */
+internal fun isHomeName(host: String?): Boolean {
+    val name = host.orEmpty().trim().lowercase()
+    if (name.startsWith("[")) return true
+    val plain = name.substringBefore(':').removeSuffix(".")
+    return '.' !in plain || plain.all { it == '.' || it.isDigit() } ||
+        listOf(".local", ".localhost", ".lan", ".home", ".internal", ".home.arpa", ".ts.net").any(plain::endsWith)
 }
 
 /** Bara precis det som inloggningen behöver släpps in utan kod. Resten av adresserna under [INTERNAL] kan vara vanliga filer. */
@@ -386,18 +412,34 @@ internal class LoginGuard(private val now: () -> Long = System::currentTimeMilli
 
     private val tries = HashMap<String, Tries>()
 
-    // Alla som kommer via en internetlänk delar adress. De får fler försök, och har alltid en längre kod.
-    private fun limit(client: String) = if (client in loopback) 30 else 5
+    /**
+     * Alla som kommer via en internetlänk delar adress, och koden är då alltid lång. Därför finns ett högt tak för dem
+     * tillsammans, och ett lågt för var och en, så att en enda person inte kan stänga ute de andra.
+     */
+    private fun limit(client: String) = if (isShared(client)) 100 else 5
+
+    private fun isShared(client: String) = client in loopback || client == ALL_IPV6
+
+    private fun all(client: String) = client.substringBefore(' ')
+
+    fun blocked(client: String) = isBlocked(client) || all(client) != client && isBlocked(all(client))
+
+    fun failed(client: String) {
+        // Den som redan är spärrad får inte förlänga spärren.
+        if (blocked(client)) return
+        count(client)
+        if (all(client) != client) count(all(client))
+    }
 
     @Synchronized
-    fun blocked(client: String): Boolean {
+    private fun isBlocked(client: String): Boolean {
         val t = tries[client] ?: return false
         if (now() - t.since > 60_000) tries.remove(client)
         return client in tries && t.count >= limit(client)
     }
 
     @Synchronized
-    fun failed(client: String) {
+    private fun count(client: String) {
         if (tries.size > 1_000) tries.values.removeAll { now() - it.since > 60_000 }
         val t = tries.getOrPut(client) { Tries(0, now()) }
         t.count++
@@ -406,9 +448,21 @@ internal class LoginGuard(private val now: () -> Long = System::currentTimeMilli
 
     @Synchronized
     fun succeeded(client: String) {
-        tries.remove(client)
+        // Bakom en internetlänk kan den som lyckas vara någon helt annan än den som gissar.
+        if (!isShared(all(client))) tries.remove(client)
     }
 }
+
+/** En enda enhet kan byta IPv6-adress hur ofta som helst, så de har också ett gemensamt tak. */
+private const val ALL_IPV6 = "ipv6"
+internal fun guardKey(peer: String) = if (':' in peer && peer !in loopback) "$ALL_IPV6 $peer" else peer
+
+/** Den som spärren räknar. Via en internetlänk går det bara att skilja besökarna åt med det sista ledet i rubriken, som tjänsten skriver. */
+internal fun guardKey(peer: String, forwarded: String?): String {
+    val last = forwarded?.substringAfterLast(',')?.trim()?.take(45)?.replace(' ', '_')
+    return if (peer in loopback && !last.isNullOrEmpty()) "$peer $last" else guardKey(peer)
+}
+private val ApplicationCall.guardKey get() = guardKey(peer, request.header(HttpHeaders.XForwardedFor))
 
 internal fun sameSecret(a: String, b: String) = MessageDigest.isEqual(a.toByteArray(), b.toByteArray())
 
@@ -431,6 +485,7 @@ internal fun codeInHeader(header: String?): String? {
 /** Bara adresser på den här servern, annars kan en länk skicka vidare till en främmande sida. */
 internal fun safeNext(next: String?) = next?.takeIf { it.startsWith("/") && !it.startsWith("//") && '\\' !in it && it.none(Char::isISOControl) } ?: "/"
 
+private const val MAX_LOGIN = 10_000L
 internal const val COOKIE_DAYS = 30
 internal const val WRONG_CODE = "Koden stämmer inte. Prova igen."
 internal const val TOO_MANY_TRIES = "För många försök. Vänta en minut och prova igen."
@@ -439,6 +494,7 @@ internal const val TOO_MANY_TRIES = "För många försök. Vänta en minut och p
 internal class Auth(private val env: ServerEnv) {
     private val password = env.config.password?.takeIf { it.isNotEmpty() }
     private val guard = LoginGuard()
+    val isOff get() = password == null
 
     // Kakor delas mellan portar på samma adress, så varje server behöver ett eget namn.
     private val cookieName = "fickserver_${env.type.id}"
@@ -448,7 +504,7 @@ internal class Auth(private val env: ServerEnv) {
     suspend fun check(call: ApplicationCall): Boolean {
         if (password == null || token == null) return true
         call.request.cookies[cookieName]?.let { if (sameSecret(it, token)) return true }
-        val client = call.peer
+        val client = call.guardKey
         val given = credentials(call)
         if (given != null && !guard.blocked(client)) {
             if (sameSecret(given, password)) {
@@ -473,9 +529,12 @@ internal class Auth(private val env: ServerEnv) {
     }
 
     suspend fun login(call: ApplicationCall) {
-        val form = call.receiveParameters()
+        // Formuläret läses innan koden är känd, så det får bara vara litet.
+        val body = call.receiveChannel().readBuffer(MAX_LOGIN + 1).readByteArray()
+        if (body.size > MAX_LOGIN) return call.respondText("För långt", status = HttpStatusCode.PayloadTooLarge)
+        val form = parseQueryString(body.decodeToString())
         val next = safeNext(form["next"])
-        val client = call.peer
+        val client = call.guardKey
         when {
             password == null -> call.respondRedirect(next)
             guard.blocked(client) -> loginPage(call, wrongCode(client), next)
@@ -493,7 +552,7 @@ internal class Auth(private val env: ServerEnv) {
     }
 
     private fun failed(call: ApplicationCall) {
-        guard.failed(call.peer)
+        guard.failed(call.guardKey)
         env.log.add(call.client, "skrev fel kod")
     }
 

@@ -8,20 +8,30 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 
+/** Räknas på varje post, för även en tom tar plats i minnet. */
+private const val OVERHEAD = 200
+
+internal class StoreFullException : IOException("Databasen är full. Ta bort något först.")
+
 /**
  * Små samlingar av JSON-objekt som hålls i minnet. Varje ändring läggs sist i en loggfil, så att det går lika
  * fort hur mycket som än är sparat. När loggen har vuxit skrivs allt samlat och loggen börjar om.
  */
-internal class JsonStore(private val file: File?) {
+internal class JsonStore(private val file: File?, private val limit: Long = 40_000_000) {
     private class Items {
         val map = LinkedHashMap<String, JsonObject>()
+        private val sizes = HashMap<String, Int>()
         var lastId = 0L
 
         /** Hela samlingen som text, sparad tills något ändras. */
         var text: String? = null
 
-        fun put(id: String, value: JsonObject) {
+        fun sizeOf(id: String) = sizes[id] ?: 0
+        fun remove(id: String) = sizes.remove(id).also { map.remove(id) } ?: 0
+
+        fun put(id: String, value: JsonObject, size: Int) {
             map[id] = value
+            sizes[id] = size
             // Ett påhittat jättetal får inte göra slut på numren.
             id.toLongOrNull()?.let { if (it > lastId && it < 1_000_000_000_000_000) lastId = it }
             text = null
@@ -31,6 +41,9 @@ internal class JsonStore(private val file: File?) {
     private val data = LinkedHashMap<String, Items>()
     private val journal = file?.let { File(it.path + ".logg") }
     private var journalSize = 0L
+
+    /** Ungefär hur mycket allt tar i minnet, där det också måste få plats. */
+    private var used = 0L
     private var compactAt = MIN_JOURNAL
 
     init {
@@ -46,13 +59,14 @@ internal class JsonStore(private val file: File?) {
     private fun loadAll(file: File) = try {
         (json.parseToJsonElement(file.readText()) as JsonObject).forEach { (name, items) ->
             val target = Items()
-            (items as JsonObject).forEach { (id, value) -> target.put(id, value as JsonObject) }
+            (items as JsonObject).forEach { (id, value) -> add(target, id, value as JsonObject, value.toString().length) }
             data[name] = target
         }
     } catch (e: Exception) {
         if (e !is SerializationException && e !is ClassCastException) throw e
         // En trasig fil får inte hindra servern från att starta. Den sparas undan i stället för att skrivas över.
         data.clear()
+        used = 0
         file.renameTo(File(file.path + ".trasig"))
     }
 
@@ -73,16 +87,22 @@ internal class JsonStore(private val file: File?) {
             val name = (change["n"] as? JsonPrimitive)?.content ?: break
             val id = (change["i"] as? JsonPrimitive)?.content ?: break
             when (val value = change["v"]) {
-                is JsonObject -> data.getOrPut(name) { Items() }.put(id, value)
+                is JsonObject -> add(data.getOrPut(name) { Items() }, id, value, line.length)
                 else -> forget(name, id)
             }
             journalSize += line.toByteArray().size + 1
         }
     }
 
+    private fun add(items: Items, id: String, value: JsonObject, size: Int) {
+        used += size + OVERHEAD - items.sizeOf(id)
+        items.put(id, value, size + OVERHEAD)
+    }
+
     private fun forget(name: String, id: String): Boolean {
         val items = data[name] ?: return false
-        if (items.map.remove(id) == null) return false
+        if (id !in items.map) return false
+        used -= items.remove(id)
         items.text = null
         if (items.map.isEmpty()) data.remove(name)
         return true
@@ -112,8 +132,11 @@ internal class JsonStore(private val file: File?) {
         val key = id ?: ((data[name]?.lastId ?: 0) + 1).toString()
         val stored = JsonObject(mapOf("id" to JsonPrimitive(key)) + value.filterKeys { it != "id" })
         // Först på disk och sedan i minnet, så att de aldrig säger olika saker om disken är full.
-        write(name, key, stored)
-        data.getOrPut(name) { Items() }.put(key, stored)
+        val line = line(name, key, stored)
+        val more = line.size + OVERHEAD - (data[name]?.sizeOf(key) ?: 0)
+        if (more > 0 && used + more > limit) throw StoreFullException()
+        write(line)
+        add(data.getOrPut(name) { Items() }, key, stored, line.size)
         compactIfNeeded()
         return stored
     }
@@ -121,16 +144,17 @@ internal class JsonStore(private val file: File?) {
     @Synchronized
     fun remove(name: String, id: String): Boolean {
         if (data[name]?.map?.containsKey(id) != true) return false
-        write(name, id, null)
+        write(line(name, id, null))
         forget(name, id)
         compactIfNeeded()
         return true
     }
 
-    private fun write(name: String, id: String, value: JsonObject?) {
+    private fun line(name: String, id: String, value: JsonObject?) =
+        (JsonObject(mapOf("n" to JsonPrimitive(name), "i" to JsonPrimitive(id), "v" to (value ?: JsonNull))).toString() + "\n").toByteArray()
+
+    private fun write(bytes: ByteArray) {
         if (journal == null) return
-        val line = JsonObject(mapOf("n" to JsonPrimitive(name), "i" to JsonPrimitive(id), "v" to (value ?: JsonNull))).toString() + "\n"
-        val bytes = line.toByteArray()
         try {
             FileOutputStream(journal, true).use { it.write(bytes) }
         } catch (e: IOException) {

@@ -1,9 +1,8 @@
 package app.fickserver.engine
 
-import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.io.InputStreamReader
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -15,7 +14,11 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
-private const val MAX_CLIENTS = 20
+private const val MAX_CLIENTS = 40
+
+/** Så många får en enda enhet ta upp, för annars kan den stänga ute alla andra. */
+private const val MAX_PER_ADDRESS = 15
+private const val MAX_LINE = 4_096
 
 /**
  * En liten FTP-server (RFC 959 med tillägg för UTF-8, MLSD, SIZE, MDTM, REST och EPSV).
@@ -38,7 +41,7 @@ internal class FtpServer(private val env: ServerEnv) : RunningServer {
                     if (!listener.isClosed) Thread.sleep(200)
                     continue
                 }
-                if (clients.size >= MAX_CLIENTS) {
+                if (HomeNetwork.isOutsider(socket.inetAddress) || clients.size >= MAX_CLIENTS || clients.count { it.inetAddress == socket.inetAddress } >= MAX_PER_ADDRESS) {
                     socket.close()
                     continue
                 }
@@ -48,8 +51,9 @@ internal class FtpServer(private val env: ServerEnv) : RunningServer {
                         socket.use { FtpSession(env, guard, it).run() }
                     } catch (_: IOException) {
                         // Klienten försvann. Det är vardag på ett trådlöst nät.
-                    } catch (_: RuntimeException) {
-                        // Ett fel som smiter ut ur tråden skulle stänga hela appen.
+                    } catch (e: Throwable) {
+                        // Ett fel som smiter ut ur tråden skulle stänga hela appen, även när minnet har tagit slut.
+                        env.log.note("avbröt en anslutning (${e.javaClass.simpleName})")
                     } finally {
                         clients -= socket
                     }
@@ -68,7 +72,7 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
     private val storage = checkNotNull(env.storage) { "Servern saknar mapp" }
     private val password = env.config.password?.takeIf { it.isNotEmpty() }
     private val client = control.inetAddress.hostAddress.orEmpty()
-    private val input = BufferedReader(InputStreamReader(control.getInputStream(), Charsets.UTF_8))
+    private val input = control.getInputStream().buffered()
     private val output = control.getOutputStream()
 
     private var loggedIn = false
@@ -78,11 +82,11 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
     private var renameFrom: String? = null
 
     fun run() {
-        control.soTimeout = 10 * 60_000
+        control.soTimeout = 30_000
         reply(220, "Fickserver")
         try {
             while (true) {
-                val line = input.readLine() ?: break
+                val line = readLine() ?: break
                 val command = line.substringBefore(' ').uppercase(Locale.ROOT)
                 val argument = line.substringAfter(' ', "")
                 if (command == "QUIT") {
@@ -106,6 +110,18 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
         } finally {
             passive?.close()
         }
+    }
+
+    /** En rad, eller null när klienten är klar eller skickar något orimligt långt. */
+    private fun readLine(): String? {
+        val line = ByteArrayOutputStream(80)
+        while (line.size() < MAX_LINE) {
+            val byte = input.read()
+            if (byte < 0) return null
+            if (byte == '\n'.code) return line.toByteArray().decodeToString().removeSuffix("\r")
+            line.write(byte)
+        }
+        return null
     }
 
     private fun reply(code: Int, text: String) = send("$code $text")
@@ -188,6 +204,7 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
 
     private fun logIn() {
         loggedIn = true
+        control.soTimeout = 10 * 60_000
         env.log.add(client, "anslöt med FTP")
         reply(230, "Välkommen")
     }
@@ -195,13 +212,13 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
     private fun checkPassword(given: String) {
         when {
             password == null -> logIn()
-            guard.blocked(client) -> reply(421, "För många försök, vänta en minut")
+            guard.blocked(guardKey(client)) -> reply(421, "För många försök, vänta en minut")
             sameSecret(given.trim(), password) -> {
-                guard.succeeded(client)
+                guard.succeeded(guardKey(client))
                 logIn()
             }
             else -> {
-                guard.failed(client)
+                guard.failed(guardKey(client))
                 env.log.add(client, "skrev fel kod")
                 reply(530, "Fel kod")
             }
@@ -300,7 +317,8 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
         // Att skriva över är att ta bort det gamla, så det kräver samma tillåtelse.
         if (existing != null && !env.config.allowDelete) return reply(553, "Filen finns redan")
         transfer { data ->
-            storage.write(path) { data.getInputStream().copyTo(it, 64 * 1024) }
+            // Någon annan kan ha hunnit spara en fil med samma namn medan den här var på väg.
+            storage.write(path, { env.config.allowDelete }) { data.getInputStream().copyTo(it, 64 * 1024) }
             env.log.add(client, "laddade upp $name")
         }
     }

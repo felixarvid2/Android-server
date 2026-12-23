@@ -9,11 +9,14 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 private const val MAX_PACKET = 1024 * 1024
 private const val MAX_CLIENTS = 100
 private const val MAX_FILTERS = 5_000
+private const val MAX_RETAINED = 20_000_000L
+private const val MAX_QUEUED = 4_000_000
 
 /** Trädet gås igenom nivå för nivå, så ett ämne med tusentals snedstreck skulle göra slut på stacken. */
 private fun isTooDeep(topic: String) = topic.count { it == '/' } > 100
@@ -29,6 +32,8 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     private val clients = ConcurrentHashMap<String, Client>()
     private val retained = ConcurrentHashMap<String, Retained>()
+    private var retainedSize = 0L
+    private var wasFull = false
     private val subscriptions = TopicTree<Client>()
     private lateinit var listener: ServerSocket
 
@@ -44,7 +49,7 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
                     if (!listener.isClosed) Thread.sleep(200)
                     continue
                 }
-                if (sockets.size >= MAX_CLIENTS) {
+                if (HomeNetwork.isOutsider(socket.inetAddress) || sockets.size >= MAX_CLIENTS) {
                     socket.close()
                     continue
                 }
@@ -54,8 +59,9 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
                         socket.use { Client(it).run() }
                     } catch (_: IOException) {
                         // Klienten försvann.
-                    } catch (_: RuntimeException) {
-                        // Ett trasigt paket. Ett fel som smiter ut ur tråden skulle stänga hela appen.
+                    } catch (e: Throwable) {
+                        // Ett fel som smiter ut ur tråden skulle stänga hela appen, även när minnet har tagit slut.
+                        env.log.note("avbröt en anslutning (${e.javaClass.simpleName})")
                     } finally {
                         sockets -= socket
                     }
@@ -71,8 +77,16 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
 
     private fun publish(topic: String, payload: ByteArray, qos: Int, retain: Boolean) {
         if (retain) {
-            if (payload.isEmpty()) retained.remove(topic)
-            else if (retained.containsKey(topic) || retained.size < 5_000) retained[topic] = Retained(payload, qos)
+            synchronized(retained) {
+                val others = retainedSize - (retained[topic]?.payload?.size ?: 0)
+                val fits = others + payload.size <= MAX_RETAINED && (retained.containsKey(topic) || retained.size < 5_000)
+                if (payload.isEmpty()) retained.remove(topic) else if (fits) retained[topic] = Retained(payload, qos)
+                if (payload.isEmpty()) retainedSize = others else if (fits) retainedSize = others + payload.size
+                if (payload.isNotEmpty() && fits == wasFull) {
+                    wasFull = !fits
+                    if (wasFull) env.log.note("har inte plats för fler sparade meddelanden")
+                }
+            }
         }
         // Alla som får meddelandet utan kvittens får exakt samma byte, så de görs bara en gång.
         val plain by lazy(LazyThreadSafetyMode.NONE) { message(topic, payload, 0, 0, retain = false) }
@@ -85,6 +99,7 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
         private val address = socket.inetAddress.hostAddress.orEmpty()
         private val input = DataInputStream(socket.getInputStream().buffered())
         private val outbox = LinkedBlockingQueue<ByteArray>(2_000)
+        private val queued = AtomicInteger()
         private val filters = HashSet<String>()
         private var id = ""
         private var packetId = 0
@@ -100,7 +115,9 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
                     // Det som redan väntar skickas i ett svep, i stället för ett paket i taget.
                     val output = BufferedOutputStream(socket.getOutputStream(), 16 * 1024)
                     while (true) {
-                        output.write(outbox.poll() ?: outbox.also { output.flush() }.take())
+                        val next = outbox.poll() ?: outbox.also { output.flush() }.take()
+                        queued.addAndGet(-next.size)
+                        output.write(next)
                     }
                 } catch (_: IOException) {
                     socket.close()
@@ -138,13 +155,13 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
             val given = if (flags and 64 != 0) body.binary().decodeToString() else ""
             val password = env.config.password?.takeIf { it.isNotEmpty() }
             if (password != null) {
-                if (guard.blocked(address) || !sameSecret(given, password)) {
+                if (guard.blocked(guardKey(address)) || !sameSecret(given, password)) {
                     will = null
-                    guard.failed(address)
+                    guard.failed(guardKey(address))
                     env.log.add(address, "skrev fel kod")
                     return refuse(4)
                 }
-                guard.succeeded(address)
+                guard.succeeded(guardKey(address))
             }
             socket.soTimeout = if (keepAlive == 0) 0 else keepAlive * 1_500
             env.log.add(address, "anslöt som $id")
@@ -185,7 +202,9 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
                     enqueue(packet(0x90, short(packetId) + granted.map { it.second.toByte() }.toByteArray()))
                     granted.forEach { (filter, qos) ->
                         retained.forEach { (topic, saved) ->
-                            if (matches(filter, topic)) send(topic, saved.payload, minOf(qos, saved.qos), retain = true)
+                            if (!matches(filter, topic)) return@forEach
+                            waitForRoom()
+                            send(topic, saved.payload, minOf(qos, saved.qos), retain = true)
                         }
                     }
                 }
@@ -218,7 +237,21 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
 
         /** En klient som inte hinner ta emot kopplas bort, så att den inte fyller minnet. */
         fun enqueue(bytes: ByteArray) {
-            if (!outbox.offer(bytes)) socket.close()
+            // Ett ensamt stort meddelande ska alltid gå fram, men en klient som inte läser får inte fylla minnet.
+            if (queued.getAndAdd(bytes.size) > MAX_QUEUED || !outbox.offer(bytes)) socket.close()
+        }
+
+        /** Sparade meddelanden kan vara hur många som helst. De skickas i klientens egen tråd, så här går det att vänta in den. */
+        private fun waitForRoom() {
+            var before = queued.get()
+            var since = System.nanoTime()
+            while (queued.get() > MAX_QUEUED / 4 || outbox.size > 1_000) {
+                Thread.sleep(2)
+                val now = queued.get()
+                if (now < before) since = System.nanoTime()
+                before = now
+                if (socket.isClosed || System.nanoTime() - since > 30_000_000_000) throw IOException("Klienten tar inte emot")
+            }
         }
 
         private fun readPacket(): Packet? {

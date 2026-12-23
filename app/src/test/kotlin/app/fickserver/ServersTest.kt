@@ -563,7 +563,7 @@ class ServersTest {
         val evil = request("POST", "$INTERNAL/login", "kod=123456&next=//ond.se", "Content-Type", "application/x-www-form-urlencoded")
         assertEquals("/", evil.header("Location"))
 
-        repeat(30) { request("GET", "/fil/a.txt", null, "Authorization", "Bearer fel") }
+        repeat(100) { request("GET", "/fil/a.txt", null, "Authorization", "Bearer fel") }
         assertEquals(401, request("GET", "/fil/a.txt", null, "Authorization", "Bearer 123456").statusCode())
         assertEquals("den som redan loggat in påverkas inte", 200, request("GET", "/fil/a.txt", null, "Cookie", cookie).statusCode())
     }
@@ -866,5 +866,207 @@ class ServersTest {
         start(ServerType.CHAT)
         request("GET", "/", null, "X-Forwarded-For", "203.0.113.9, 10.0.0.1")
         assertEquals(setOf("Internet 203.0.113.9"), log.activity.value.clients)
+    }
+
+    // --- fynden i den andra säkerhetsgranskningen ---
+
+    /** Ett anrop precis som det skrivs, för sådant som vanliga webbläsare aldrig skickar. */
+    private fun raw(text: String, wait: Int = 2_000): String = Socket("127.0.0.1", port).use { s ->
+        s.soTimeout = wait
+        val out = ByteArrayOutputStream()
+        try {
+            s.getOutputStream().write(text.replace("\n", "\r\n").toByteArray())
+            s.getInputStream().copyTo(out)
+        } catch (_: java.io.IOException) { }
+        out.toString()
+    }
+
+    @Test fun adressUtanSnedstreckKommerInteForbiKoden() {
+        start(ServerType.WEBHOOK) { it.copy(password = "hemlig") }
+        request("POST", "/hook", "nyckel=1")
+        for (method in listOf("GET", "DELETE", "HEAD", "POST")) {
+            val answer = raw("$method api/anrop HTTP/1.1\nHost: x\n$APP_HEADER: 1\nConnection: close\nContent-Length: 0\n\n")
+            assertFalse(answer, "200 OK" in answer.lineSequence().first() || "nyckel=1" in answer)
+        }
+        assertTrue("nyckel=1" in request("GET", "/api/anrop", null, "Authorization", "Bearer hemlig").body())
+    }
+
+    @Test fun inloggningenLaserBaraSmaFormular() {
+        start(ServerType.FILES) { it.copy(password = "123456") }
+        assertEquals(413, request("POST", "/_fickserver/login", "kod=" + "a".repeat(200_000), "Content-Type", "application/x-www-form-urlencoded").statusCode())
+        assertEquals(302, request("POST", "/_fickserver/login", "kod=123456&next=%2F", "Content-Type", "application/x-www-form-urlencoded").statusCode())
+    }
+
+    @Test fun ftpBryterVidOrimligtLangaRader() {
+        start(ServerType.FTP)
+        Socket("127.0.0.1", port).use { s ->
+            s.soTimeout = 5_000
+            val sent = runCatching { repeat(200) { s.getOutputStream().write(ByteArray(10_000) { 'a'.code.toByte() }) } }
+            val end = runCatching { while (s.getInputStream().read() >= 0) Unit }
+            assertTrue("$sent $end", end.exceptionOrNull() !is java.net.SocketTimeoutException)
+        }
+        val ftp = FTPClient().apply { connect("127.0.0.1", port) }
+        assertTrue(ftp.login("mobil", ""))
+        ftp.disconnect()
+    }
+
+    @Test fun enEnhetKanInteTaAllaPlatserIFtp() {
+        start(ServerType.FTP)
+        val silent = List(30) { Socket("127.0.0.1", port) }
+        try {
+            Thread.sleep(500)
+            // Minst hälften ska ha nekats, så att det finns plats kvar åt andra.
+            val refused = silent.count { s -> s.soTimeout = 300; runCatching { String(s.getInputStream().readNBytes(3)) }.getOrNull() != "220" }
+            assertTrue("$refused", refused >= 15)
+        } finally {
+            silent.forEach { it.close() }
+        }
+    }
+
+    @Test fun webhookSparrarStoraRubriker() {
+        start(ServerType.WEBHOOK)
+        val big = (1..40).joinToString("") { "X-$it: ${"b".repeat(7_000)}\n" }
+        repeat(3) { raw("GET /hook$it HTTP/1.1\nHost: x\n${big}Connection: close\n\n") }
+        val list = request("GET", "/api/anrop").body()
+        assertTrue("/hook2" in list)
+        assertTrue("${list.length}", list.length < 3 * 20_000)
+    }
+
+    @Test fun databasenHarEttTak() {
+        val store = JsonStore(File(temp.root, "liten.json"), limit = 10_000)
+        val value = kotlinx.serialization.json.JsonObject(mapOf("a" to kotlinx.serialization.json.JsonPrimitive("x".repeat(1_000))))
+        val ids = ArrayList<String>()
+        assertThrows(StoreFullException::class.java) { repeat(100) { ids += (store.put("p", null, value)["id"] as kotlinx.serialization.json.JsonPrimitive).content } }
+        assertTrue("${ids.size}", ids.size in 5..10)
+        // Att skriva över går, och det som tas bort ger plats, även efter en omstart.
+        store.put("p", ids[0], value)
+        val again = JsonStore(File(temp.root, "liten.json"), limit = 10_000)
+        assertEquals(ids.size, again.count("p"))
+        assertThrows(StoreFullException::class.java) { again.put("p", null, value) }
+        again.remove("p", ids[1])
+        again.put("p", null, value)
+    }
+
+    @Test fun mqttHallerMinnetUnderKontroll() {
+        start(ServerType.MQTT) { it.copy(password = "123456") }
+        val sender = mqtt("sändare")
+        repeat(30) { sender.publish("stor/$it", ByteArray(1_000_000), 1, true) }
+        val got = java.util.concurrent.atomic.AtomicInteger()
+        val reader = mqtt("läsare")
+        reader.subscribe("stor/#", 0) { _, _ -> got.incrementAndGet() }
+        // 20 MB får sparas, och allt som sparades ska komma fram trots att det är mer än kön rymmer.
+        for (i in 1..100) if (got.get() < 20) Thread.sleep(50)
+        assertEquals(20, got.get())
+        assertTrue(reader.isConnected)
+        assertEquals(1, log.activity.value.lines.count { "inte plats" in it.text })
+        listOf(sender, reader).forEach { runCatching { it.disconnectForcibly(100, 100) }; runCatching { it.close(true) } }
+    }
+
+    @Test fun mqttSkickarAllaSparadeIEttStortHem() {
+        start(ServerType.MQTT) { it.copy(password = "123456") }
+        val sender = mqtt("sändare")
+        val reader = mqtt("läsare")
+        repeat(3_000) { sender.publish("hem/$it", byteArrayOf(1), 0, true) }
+        val small = java.util.concurrent.atomic.AtomicInteger()
+        Thread.sleep(500)
+        reader.subscribe("hem/#", 0) { _, _ -> small.incrementAndGet() }
+        for (i in 1..100) if (small.get() < 3_000) Thread.sleep(50)
+        assertEquals(3_000, small.get())
+        assertTrue(reader.isConnected)
+        listOf(sender, reader).forEach { runCatching { it.disconnectForcibly(100, 100) }; runCatching { it.close(true) } }
+    }
+
+    @Test fun rosterKraverEttNummerFranServern() {
+        start(ServerType.POLL) { it.copy(title = "Glass?", text = "Ja\nNej") }
+        val fake = "a".repeat(36)
+        assertEquals(400, request("POST", "/api/vote?option=0", null, APP_HEADER, "1", "Cookie", "fickserver_rostare=$fake").statusCode())
+        val real = request("GET", "/").header("Set-Cookie").substringBefore(';')
+        assertEquals(200, request("POST", "/api/vote?option=0", null, APP_HEADER, "1", "Cookie", real).statusCode())
+        assertTrue("\"mine\":0" in request("GET", "/api/poll", null, "Cookie", real).body().replace(" ", "") || "0" in request("GET", "/api/poll", null, "Cookie", real).body())
+    }
+
+    @Test fun utanKodDugerBaraTelefonensEgnaAdresser() {
+        start(ServerType.NOTES)
+        fun get(host: String) = raw("GET /api/notes HTTP/1.1\nHost: $host\nConnection: close\n\n").substringBefore('\r')
+        assertTrue("403" in get("ond.example"))
+        assertTrue("403" in get("ond.example:8080"))
+        for (host in listOf("127.0.0.1:$port", "192.168.1.5", "fickserver.local:$port", "localhost", "[fe80::1]:$port")) assertTrue(host, "200" in get(host))
+        stop()
+        // Med kod skyddar den, och då får man använda vilket namn man vill.
+        start(ServerType.NOTES) { it.copy(password = "123456") }
+        assertTrue("200" in raw("GET /api/notes HTTP/1.1\nHost: min.example\nAuthorization: Bearer 123456\nConnection: close\n\n").substringBefore('\r'))
+    }
+
+    @Test fun skrivaOverKraverLovAvenNarFilenDykerUppUnderTiden() {
+        val root = start(ServerType.FTP)
+        val ftp = FTPClient().apply { connect("127.0.0.1", port); login("mobil", ""); enterLocalPassiveMode(); setFileType(FTP.BINARY_FILE_TYPE) }
+        val out = ftp.storeFileStream("rapport.txt")
+        out.write("mitt".toByteArray()); out.flush()
+        File(root, "rapport.txt").writeText("någon annans")
+        out.close()
+        assertFalse(ftp.completePendingCommand())
+        assertEquals("någon annans", File(root, "rapport.txt").readText())
+        ftp.disconnect()
+        assertEquals("Inga rester", listOf("rapport.txt"), root.list()!!.toList())
+    }
+
+    @Test fun webdavSkriverInteOverNagonAnnansFil() {
+        val root = start(ServerType.WEBDAV) { it.copy(password = "123456") }
+        Socket("127.0.0.1", port).use { s ->
+            val code = java.util.Base64.getEncoder().encodeToString("m:123456".toByteArray())
+            s.soTimeout = 5_000
+            s.getOutputStream().write("PUT /rapport.txt HTTP/1.1\r\nHost: x\r\nAuthorization: Basic $code\r\nConnection: close\r\nContent-Length: 4\r\n\r\nmi".toByteArray())
+            Thread.sleep(500)
+            File(root, "rapport.txt").writeText("någon annans")
+            s.getOutputStream().write("tt".toByteArray())
+            assertFalse("HTTP/1.1 20" in runCatching { s.getInputStream().readBytes().decodeToString() }.getOrDefault(""))
+        }
+        assertEquals("någon annans", File(root, "rapport.txt").readText())
+    }
+
+    @Test fun gallerietLamnarBaraUtDetSomVisas() {
+        val root = start(ServerType.MEDIA)
+        File(root, "lon.docx").writeText("hemligt"); File(root, ".dold.jpg").writeText("x"); File(root, "bild.jpg").writeText("x")
+        assertEquals(404, request("GET", "/fil/lon.docx").statusCode())
+        assertEquals(404, request("GET", "/fil/.dold.jpg").statusCode())
+        assertEquals(200, request("GET", "/fil/bild.jpg").statusCode())
+    }
+
+    @Test fun formularFranAnnanServerITelefonenSparasInte() {
+        start(ServerType.API) { it.copy(password = "123456") }
+        val login = request("POST", "/_fickserver/login", "kod=123456&next=%2F", "Content-Type", "application/x-www-form-urlencoded")
+        val cookie = login.header("Set-Cookie").substringBefore(';')
+        fun post(vararg headers: String) = request("POST", "/data/p", "{\"a\":1}", *headers).statusCode()
+        assertEquals(403, post("Cookie", cookie, "Origin", "http://127.0.0.1:8080"))
+        assertEquals(201, post("Cookie", cookie, "Origin", "http://127.0.0.1:$port"))
+        assertEquals(201, post("Authorization", "Bearer 123456", "Origin", "https://min-app.example"))
+    }
+
+    @Test fun enSomGissarStangerInteUteAndra() {
+        start(ServerType.API) { it.copy(password = "ett-langt-ord") }
+        fun ask(code: String, from: String) = request("GET", "/data", null, "Authorization", "Bearer $code", "X-Forwarded-For", from).statusCode()
+        repeat(8) { ask("fel$it", "203.0.113.1") }
+        assertEquals("Den som gissar är spärrad", 401, ask("ett-langt-ord", "203.0.113.1"))
+        assertEquals("Andra kommer in", 200, ask("ett-langt-ord", "203.0.113.2"))
+        // Byter någon adress hela tiden tar det gemensamma taket vid, även om andra lyckas emellanåt.
+        repeat(110) { ask("fel$it", "198.51.100.$it"); if (it % 50 == 0) ask("ett-langt-ord", "203.0.113.2") }
+        assertEquals(401, ask("ett-langt-ord", "203.0.113.3"))
+    }
+
+    @Test fun ipv6SlappsBaraInFranDetEgnaNatverket() {
+        val own = listOf(java.net.InetAddress.getByName("2001:db8:1:2:aaaa::1").address)
+        fun outsider(text: String) = HomeNetwork.isOutsider(java.net.InetAddress.getByName(text)) { own }
+        for (home in listOf("192.168.1.5", "::1", "fe80::1", "fd7a:115c:a1e0::1", "2001:db8:1:2:bbbb::7")) assertFalse(home, outsider(home))
+        for (away in listOf("2001:db8:1:3::1", "2a00:1450::5")) assertTrue(away, outsider(away))
+        assertTrue(HomeNetwork.isOutsider("2a00:1450:0:0:0:0:0:5"))
+        assertFalse(HomeNetwork.isOutsider("fe80:0:0:0:0:0:0:1%wlan0"))
+
+        // Den som byter adress inom nätverket stoppas ändå till slut.
+        val guard = LoginGuard { 0 }
+        repeat(5) { guard.failed(guardKey("fe80:0:0:0:0:0:0:1")) }
+        assertTrue(guard.blocked(guardKey("fe80:0:0:0:0:0:0:1")))
+        assertFalse(guard.blocked(guardKey("fe80:0:0:0:0:0:0:2")))
+        repeat(100) { guard.failed(guardKey("fe80:0:0:0:0:0:1:$it")) }
+        assertTrue(guard.blocked(guardKey("fe80:0:0:0:0:0:0:2")))
     }
 }

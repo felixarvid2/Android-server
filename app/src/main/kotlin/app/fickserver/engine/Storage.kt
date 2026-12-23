@@ -149,12 +149,18 @@ inline fun Storage.writeNew(folder: String, name: String, block: (OutputStream) 
     }
 }
 
-/** Skriver en fil så att den gamla finns kvar, orörd, om något går fel på vägen. */
-inline fun Storage.write(path: String, block: (OutputStream) -> Unit) {
+/**
+ * Skriver en fil så att den gamla finns kvar, orörd, om något går fel på vägen. [mayReplace] avgör om det som
+ * ligger på platsen när allt har kommit fram får ersättas.
+ */
+inline fun Storage.write(path: String, mayReplace: (Entry) -> Boolean = { true }, block: (OutputStream) -> Unit) {
     val partial = childPath(parentPath(path), partialName(UUID.randomUUID().toString()))
     try {
         create(partial).use(block)
-        finish(partial, path)
+        synchronized(naming) {
+            stat(path)?.let { if (!mayReplace(it)) throw IOException("Filen finns redan") }
+            finish(partial, path)
+        }
     } catch (e: UnfinishedException) {
         throw e
     } catch (e: Throwable) {

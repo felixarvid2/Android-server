@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.util.Log
 import androidx.core.content.getSystemService
 import app.fickserver.data.Settings
 import app.fickserver.service.ProgramManager
@@ -20,6 +21,16 @@ class App : Application() {
     /** Det som någon har delat med appen och som väntar på ett svar i delningsrutan. */
     val incoming = MutableStateFlow<Incoming?>(null)
     val programs by lazy { ProgramManager(this, settings, publicAccess) }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Tar minnet slut i en bakgrundstråd ska bara den tråden sluta. Annars kan en enda besökare stänga alla servrar.
+        val standard = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+            if (e is VirtualMachineError && thread != mainLooper.thread) Log.e("Fickserver", "Minnet tog slut i ${thread.name}", e)
+            else standard?.uncaughtException(thread, e)
+        }
+    }
 
     private fun watchNetwork(access: PublicAccess) {
         val callback = object : ConnectivityManager.NetworkCallback() {

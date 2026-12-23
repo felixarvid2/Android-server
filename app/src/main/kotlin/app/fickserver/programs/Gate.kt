@@ -3,12 +3,15 @@ package app.fickserver.programs
 import app.fickserver.engine.ActivityLog
 import app.fickserver.engine.COOKIE_DAYS
 import app.fickserver.engine.INTERNAL
+import app.fickserver.engine.HomeNetwork
 import app.fickserver.engine.LoginGuard
 import app.fickserver.engine.TOO_MANY_TRIES
 import app.fickserver.engine.WRONG_CODE
 import app.fickserver.engine.WebAssets
 import app.fickserver.engine.codeInHeader
 import app.fickserver.engine.contentTypeOf
+import app.fickserver.engine.guardKey
+import app.fickserver.engine.isHomeName
 import app.fickserver.engine.loginToken
 import app.fickserver.engine.publicAssets
 import app.fickserver.engine.requireFreePort
@@ -42,6 +45,7 @@ class Gate(
     private val password: String?,
     secret: String,
     private val log: ActivityLog,
+    private val isPublic: () -> Boolean = { false },
 ) : Closeable {
     private val threads = Executors.newCachedThreadPool { Thread(it, "grind-$id").apply { isDaemon = true } }
     private val room = Semaphore(200)
@@ -70,7 +74,7 @@ class Gate(
                     if (!server.isClosed) runCatching { Thread.sleep(200) }
                     continue
                 }
-                if (!room.tryAcquire()) { client.close(); continue }
+                if (HomeNetwork.isOutsider(client.inetAddress) || !room.tryAcquire()) { client.close(); continue }
                 open += client
                 try {
                     threads.execute { serve(client) }
@@ -99,25 +103,39 @@ class Gate(
             val input = BufferedInputStream(client.getInputStream())
             val output = client.getOutputStream()
             val head = readHead(input) ?: return
-            val peer = client.inetAddress.hostAddress.orEmpty()
+            val address = client.inetAddress.hostAddress.orEmpty()
+            val peer = guardKey(address, head["X-Forwarded-For"])
             val name = head["X-Forwarded-For"]?.substringBefore(',')?.trim()?.take(45)
-                ?.takeIf { client.inetAddress.isLoopbackAddress }?.let { "Internet $it" } ?: peer
+                ?.takeIf { client.inetAddress.isLoopbackAddress }?.let { "Internet $it" } ?: address
             log.seen(name)
             when {
                 head.path == "$INTERNAL/login" && head.method == "POST" -> login(head, input, output, peer, name)
                 head.path.startsWith("$INTERNAL/") -> asset(head, output)
-                allowed(head, peer, name) -> forward(client, head, input, output, peer)
+                password == null && !isPublic() && !isHomeName(head["Host"]) ->
+                    respond(output, "403 Forbidden", "text/plain; charset=utf-8", "Öppna sidan med telefonens ip-adress i stället.".toByteArray())
+                allowed(head, peer, name) -> if (isForeign(head)) respond(output, "403 Forbidden", "text/plain", ByteArray(0)) else forward(client, head, input, output, address)
                 else -> refuse(head, output, if (codeInHeader(head["Authorization"]) == null) "" else wrongCode(peer), head.target)
             }
         } catch (_: IOException) {
             // Besökaren stängde, eller så gjorde programmet det.
         } catch (_: RejectedExecutionException) {
             // Grinden stängdes medan anropet var på väg in.
-        } catch (_: RuntimeException) {
-            // Ett konstigt anrop får bara stoppa sig självt. Ett fel som smiter ut ur tråden stänger hela appen.
+        } catch (_: Throwable) {
+            // Ett konstigt anrop får bara stoppa sig självt, även om minnet tar slut. Ett fel som smiter ut ur tråden stänger hela appen.
         } finally {
             finished(client)
         }
+    }
+
+    /**
+     * Webbsidor på andra adresser får inte ändra något eller öppna en WebSocket. Programmen kontrollerar det sällan
+     * själva, och en terminal utan kontroll är en öppen dörr. Med koden i Authorization är det ett eget program som frågar.
+     */
+    private fun isForeign(head: Head): Boolean {
+        val origin = head["Origin"]?.substringAfter("://") ?: return false
+        if (head["Upgrade"] == null && head.method in setOf("GET", "HEAD", "OPTIONS")) return false
+        if (password != null && head["Authorization"]?.startsWith("Bearer ", ignoreCase = true) == true) return false
+        return !origin.equals(head["Host"], ignoreCase = true) && !origin.equals(head["X-Forwarded-Host"], ignoreCase = true)
     }
 
     private fun allowed(head: Head, peer: String, name: String): Boolean {

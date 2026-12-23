@@ -121,11 +121,11 @@ private fun Route.search(env: ServerEnv, include: (Entry) -> Boolean) = get("/ap
     call.respondJson(json.encodeToString(Listing.serializer(), body))
 }
 
-private fun Route.fileDownload(env: ServerEnv) = get("/fil/{path...}") {
+private fun Route.fileDownload(env: ServerEnv, include: (Entry) -> Boolean = { true }) = get("/fil/{path...}") {
     if (env.config.onlyReceive) return@get call.refuse(HIDDEN)
     val path = call.urlPath()
     val entry = withContext(Dispatchers.IO) { env.files.stat(path) }
-    if (entry == null || entry.isDir) return@get call.notFound()
+    if (entry == null || entry.isDir || !include(entry)) return@get call.notFound()
     // HTML och SVG från besökare får aldrig köras på vår adress, så bara ofarliga typer visas direkt.
     val type = contentTypeOf(entry.name)
     val viewable = type.contentType in setOf("image", "video", "audio") && type.contentSubtype != "svg+xml" ||
@@ -136,6 +136,8 @@ private fun Route.fileDownload(env: ServerEnv) = get("/fil/{path...}") {
     call.respondFile(env.files, path, entry, download)
 }
 
+/** Androids egna appar slutar fungera när lagringen är helt full. */
+private const val KEEP_FREE = 100_000_000L
 private const val HIDDEN = "Här kan du bara lämna in filer"
 private const val UPLOAD_OFF = "Uppladdning är avstängd"
 private const val DELETE_OFF = "Ändringar är avstängda"
@@ -290,7 +292,7 @@ internal class Uploads(private val storage: Storage) {
         var keep = false
         try {
             val free = storage.free()
-            if (length != null && free != null && length > free) return@withContext Result.Failed
+            if (length != null && free != null && length > free - KEEP_FREE) return@withContext Result.Failed
             synchronized(this@Uploads) { writers[partial] = me }
             if (offset > 0 && storage.stat(partial)?.size != offset) {
                 keep = true
@@ -347,11 +349,11 @@ internal class Uploads(private val storage: Storage) {
 }
 
 /** Skriver anropets innehåll till en fil. Returnerar false om det inte gick, och då är den gamla filen orörd. */
-internal suspend fun saveBody(call: ApplicationCall, storage: Storage, path: String): Boolean {
+internal suspend fun saveBody(call: ApplicationCall, storage: Storage, path: String, mayReplace: (Entry) -> Boolean): Boolean {
     val expected = call.request.contentLength()
     val body = call.receiveChannel()
     return try {
-        storage.write(path) { out ->
+        storage.write(path, mayReplace) { out ->
             var received = 0L
             val buffer = ByteArray(128 * 1024)
             while (true) {
@@ -437,7 +439,7 @@ internal fun Route.mediaRoutes(env: ServerEnv) {
     get("/") { call.respondPage("media.html") }
     listing(env) { kindOf(it) != "file" }
     search(env) { kindOf(it) != "file" }
-    fileDownload(env)
+    fileDownload(env) { kindOf(it) != "file" && !it.name.startsWith(".") }
     thumbnails(env)
 }
 

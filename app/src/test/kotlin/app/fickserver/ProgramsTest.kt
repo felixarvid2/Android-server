@@ -283,8 +283,12 @@ class ProgramsTest {
     @Test fun grinden_stoppar_gissningar_och_smuggling() {
         val seen = java.util.Collections.synchronizedList(ArrayList<Seen>())
         val port = gate(program(seen))
-        repeat(30) { raw(port, "GET / HTTP/1.1\nHost: x\nAuthorization: ${basic("fel$it")}\n\n") }
-        assertTrue(raw(port, "GET / HTTP/1.1\nHost: x\nAuthorization: ${basic("hemlig-kod")}\n\n").startsWith("HTTP/1.1 401"))
+        fun ask(code: String, from: String) = raw(port, "GET / HTTP/1.1\nHost: x\nX-Forwarded-For: $from\nAuthorization: ${basic(code)}\n\n")
+        repeat(6) { ask("fel$it", "203.0.113.1") }
+        assertTrue(ask("hemlig-kod", "203.0.113.1").startsWith("HTTP/1.1 401"))
+        assertEquals(0, seen.size)
+        assertTrue("Andra ska inte stängas ute", ask("hemlig-kod", "203.0.113.2").contains("ok:"))
+        seen.clear()
         val open = gate(program(seen), password = null)
         listOf(
             "Content-Length: 3\nContent-Length: 5", "Content-Length: 3\nTransfer-Encoding: chunked", "Transfer-Encoding: xchunked", "Content-Length : 3", "Content-Length: -1",
@@ -302,6 +306,19 @@ class ProgramsTest {
             assertTrue(head.startsWith("HTTP/1.1 101") && "Connection: Upgrade" in head)
             repeat(3) { i -> s.getOutputStream().write('a'.code + i); assertEquals('a'.code + i, s.getInputStream().read()) }
         }
+    }
+
+    @Test fun grinden_stoppar_frammande_webbsidor() {
+        val seen = java.util.Collections.synchronizedList(ArrayList<Seen>())
+        val open = gate(program(seen), password = null)
+        val socket = "GET /ws HTTP/1.1\nHost: 192.168.1.5:9001\nUpgrade: websocket\nConnection: Upgrade\n"
+        assertTrue(raw(open, "${socket}Origin: https://ond.example\n\n").startsWith("HTTP/1.1 403"))
+        assertTrue(raw(open, "${socket}Origin: http://192.168.1.5:8080\n\n").startsWith("HTTP/1.1 403"))
+        assertTrue(raw(open, "POST /x HTTP/1.1\nHost: x\nOrigin: https://ond.example\nContent-Length: 0\n\n").startsWith("HTTP/1.1 403"))
+        assertTrue("Omdirigerat namn", raw(open, "GET / HTTP/1.1\nHost: ond.example\n\n").startsWith("HTTP/1.1 403"))
+        assertEquals(0, seen.size)
+        assertTrue(raw(open, "${socket}Origin: http://192.168.1.5:9001\n\n").startsWith("HTTP/1.1 101"))
+        assertTrue(raw(open, "GET / HTTP/1.1\nHost: x\nOrigin: https://annan.example\n\n").contains("ok:"))
     }
 
     @Test fun grinden_sager_till_nar_programmet_ar_nere() {

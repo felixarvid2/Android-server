@@ -88,6 +88,9 @@ class ActivityLog {
         Activity((listOf(LogLine(System.currentTimeMillis(), client, text)) + it.lines).take(40), if (it.clients.size < MAX_CLIENTS) it.clients + client else it.clients)
     }
 
+    /** Något som servern själv vill berätta. Räknas inte som en besökare. */
+    fun note(text: String) = state.update { it.copy(lines = (listOf(LogLine(System.currentTimeMillis(), "Servern", text)) + it.lines).take(40)) }
+
     private companion object {
         /** Via en internetlänk går det att hitta på hur många avsändare som helst. */
         const val MAX_CLIENTS = 1_000
