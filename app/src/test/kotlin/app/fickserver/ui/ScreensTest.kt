@@ -176,4 +176,22 @@ class ScreensTest {
             save("start-$i")
         }
     }
+
+    private fun installed(index: Int) = recipes[index].run { Program(id, name, image, id, innerPort, port, web, "482913") }
+    private val nodeRed = installed(1)
+
+    @Test fun dockerIgang() = shoot("docker-igang", "h1100dp") {
+        ProgramsScreen(
+            listOf(installed(0), nodeRed, installed(5), Program("egen", "Uptime Kuma", "louislam/uptime-kuma:1", port = 9010)),
+            mapOf("terminal" to ProgramState.Running, "node-red" to ProgramState.Installing("Hämtar 61 av 125 MB", 0.49f), "redis" to ProgramState.Failed("Porten används redan.")),
+            insets, {}, {}, {},
+        )
+    }
+    @Test fun programHamtas() = shoot("program-hamtas", "h1000dp") {
+        ProgramScreen("node-red", nodeRed, ProgramState.Installing("Hämtar 61 av 125 MB", 0.49f), PublicState.Off, addresses, insets, Modifier, {})
+    }
+    @Test fun programIgang() = shoot("program-igang", "h1900dp-night") {
+        ProgramScreen("node-red", nodeRed, ProgramState.Running, PublicState.Off, addresses, insets, Modifier, {})
+    }
+    @Test fun fel() = shoot("fel", "h800dp") { Server(ServerType.CHAT, ServerState.Failed("Port 8084 används redan av en annan app. Välj en annan under Inställningar.")) }
 }

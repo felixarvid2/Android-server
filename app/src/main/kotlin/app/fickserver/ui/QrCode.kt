@@ -1,6 +1,5 @@
 package app.fickserver.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -24,7 +23,7 @@ fun QrCode(content: String, modifier: Modifier = Modifier) {
     val matrix = remember(content) {
         QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 0))
     }
-    Canvas(modifier.aspectRatio(1f).semantics { contentDescription = "QR-kod med adressen" }) {
+    SmoothCanvas(modifier.aspectRatio(1f).semantics { contentDescription = "QR-kod med adressen" }) {
         val n = matrix.width
         val cell = size.width / n
         fun on(x: Int, y: Int) = x in 0 until n && y in 0 until n && matrix[x, y]

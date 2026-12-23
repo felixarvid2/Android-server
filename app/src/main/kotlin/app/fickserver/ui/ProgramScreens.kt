@@ -6,6 +6,7 @@ import android.os.Build
 import android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -281,13 +282,13 @@ fun ProgramScreen(
                     id in installed -> "Starta"
                     else -> "Hämta och starta" + recipe?.let { ", ${it.download} MB" }.orEmpty()
                 },
+                progress = { if (state is ProgramState.Installing) Progress(state, info.lit) },
             ) {
                 if (program?.listensOn != null) Connection(
                     shownAddress(program, addresses.local), { "${program.scheme}://$it:${program.port}" }, addresses.local, program.password,
                     if (program.scheme == "ssh") "root" else null, accessText(program), browser = program.web,
                 ) else Text("Programmet arbetar utan att öppna någon port.", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyLarge)
             }
-            if (state is ProgramState.Installing) Progress(state)
         },
     ) {
             if (recipe != null) Section("Det här kan du göra") {
@@ -361,9 +362,14 @@ fun ProgramScreen(
 }
 
 @Composable
-private fun Progress(state: ProgramState.Installing) = Column(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(8.dp)) {
-    Text(state.step, style = MaterialTheme.typography.titleSmall)
-    if (state.progress != null) LinearProgressIndicator({ state.progress }, Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth())
+private fun Progress(state: ProgramState.Installing, color: Color) = Column(Modifier.padding(top = 20.dp), Arrangement.spacedBy(10.dp)) {
+    Text(state.step, style = MaterialTheme.typography.titleMedium)
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    val bar = Modifier.fillMaxWidth().height(14.dp).clip(CircleShape)
+    if (state.progress == null) LinearProgressIndicator(bar, color, track) else {
+        val part by animateFloatAsState(state.progress, label = "hämtat")
+        LinearProgressIndicator({ part }, bar, color, track, gapSize = 0.dp, drawStopIndicator = {})
+    }
     Text("Du kan stänga appen under tiden.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 

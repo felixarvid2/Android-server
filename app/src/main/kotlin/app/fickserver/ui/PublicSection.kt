@@ -143,7 +143,7 @@ private fun Link(target: PublicTarget, method: PublicMethod, publish: (PublicMet
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val background = MaterialTheme.colorScheme.surfaceVariant
                     val content = MaterialTheme.colorScheme.onSurface
-                    HeroAction(R.drawable.ic_copy, "Kopiera", Modifier.weight(1f), background, content, rememberCopy(state.url))
+                    CopyAction(state.url, Modifier.weight(1f), background, content)
                     HeroAction(R.drawable.ic_share, "Dela", Modifier.weight(1f), background, content) { context.shareAddress(state.url, target.password) }
                 }
                 if (method == PublicMethod.ROUTER) Text(

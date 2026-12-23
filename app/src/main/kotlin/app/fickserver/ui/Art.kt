@@ -3,7 +3,6 @@ package app.fickserver.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -24,7 +23,6 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -50,7 +48,7 @@ class Art(val draw: ArtPen.() -> Unit)
 
 @Composable
 fun ArtView(art: Art, colors: ArtColors, size: Dp, modifier: Modifier = Modifier, time: () -> Float = { 0f }) =
-    Canvas(modifier.size(size)) {
+    SmoothCanvas(modifier.size(size)) {
         scale(this.size.width / 64f, Offset.Zero) { art.draw(CanvasPen(this, colors, time() % 1f)) }
     }
 

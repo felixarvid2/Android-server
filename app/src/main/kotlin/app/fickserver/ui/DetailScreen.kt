@@ -40,7 +40,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,10 +61,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,6 +82,7 @@ import app.fickserver.service.PublicState
 import app.fickserver.service.ServerState
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class Dialog { CODE, PORT, PAGE }
@@ -171,6 +174,8 @@ fun Hero(
     onToggle: () -> Unit,
     label: String = if (running) "Stoppa" else "Starta",
     event: Any? = null,
+    /** Visas ovanför knappen medan något hämtas. */
+    progress: @Composable () -> Unit = {},
     connection: @Composable () -> Unit,
 ) {
     val content by animateColorAsState(if (running) Ink else MaterialTheme.colorScheme.onSurface, label = "text")
@@ -180,7 +185,7 @@ fun Hero(
         Column(
             Modifier.flood(running, info.lit, MaterialTheme.colorScheme.surfaceContainer) { Offset(it.width / 2, it.height) }.animateContentSize().padding(20.dp),
         ) {
-            val motion = rememberMotion(true, running to event, if (running) 3 else 1)
+            val motion = rememberMotion(true, Triple(running, busy, event), if (running) 3 else if (busy) 60 else 1)
             if (running) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     ArtView(info.art, artColors(info, true), 72.dp, LocalSharedArt.current(id), time = motion)
@@ -193,8 +198,16 @@ fun Hero(
                 Text(info.about, Modifier.padding(top = 6.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
             }
             if (problem != null) {
-                Text(problem, Modifier.padding(top = 12.dp), MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
+                val color = MaterialTheme.colorScheme.error
+                Row(
+                    Modifier.padding(top = 16.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(color.copy(alpha = 0.1f)).padding(16.dp, 14.dp),
+                    Arrangement.spacedBy(12.dp),
+                ) {
+                    AppIcon(R.drawable.ic_alert, tint = color)
+                    Text(problem, color = color, style = MaterialTheme.typography.titleSmall)
+                }
             }
+            progress()
             Button(
                 {
                     haptics.performHapticFeedback(if (running) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
@@ -232,7 +245,7 @@ fun Connection(shown: String, url: (host: String) -> String, address: String?, p
         return Text("Anslut telefonen till wifi för att få en adress.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
     }
     Row(Modifier.padding(top = 16.dp), Arrangement.spacedBy(8.dp)) {
-        HeroAction(R.drawable.ic_copy, "Kopiera", Modifier.weight(1f), onClick = rememberCopy(url(address)))
+        CopyAction(url(address), Modifier.weight(1f))
         HeroAction(R.drawable.ic_share, "Dela", Modifier.weight(1f)) { context.shareAddress(url(address), password) }
         if (browser) HeroAction(R.drawable.ic_open, "Öppna", Modifier.weight(1f)) {
             val open = Intent(Intent.ACTION_VIEW, (url("127.0.0.1") + login).toUri())
@@ -279,6 +292,23 @@ fun HeroAction(
     Column(Modifier.padding(vertical = 11.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
         AppIcon(icon, Modifier.size(22.dp), content)
         Text(label, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+/** Kopierar och visar en bock en stund, för äldre Android säger inte själv till. */
+@Composable
+fun CopyAction(text: String, modifier: Modifier = Modifier, background: Color = Color.White.copy(alpha = 0.5f), content: Color = Ink) {
+    val copy = rememberCopy(text)
+    var copied by remember(text) { mutableIntStateOf(0) }
+    LaunchedEffect(copied) {
+        if (copied > 0) {
+            delay(1800)
+            copied = 0
+        }
+    }
+    HeroAction(if (copied > 0) R.drawable.ic_check else R.drawable.ic_copy, if (copied > 0) "Kopierad" else "Kopiera", modifier, background, content) {
+        copy()
+        copied++
     }
 }
 

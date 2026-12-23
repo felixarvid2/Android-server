@@ -2,7 +2,6 @@ package app.fickserver.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,7 +35,7 @@ fun PocketPhone(lights: List<Color>, modifier: Modifier = Modifier, time: () -> 
     val dark = isSystemInDarkTheme()
     val shown = lights.take(4)
     val up by animateFloatAsState(if (shown.isEmpty()) 0f else 0.4f + shown.size * 0.15f, spring(0.6f, 90f), label = "upp")
-    Canvas(modifier) {
+    SmoothCanvas(modifier) {
         scale(size.width / WIDTH, Offset.Zero) {
             // Under fickans kant syns inget av telefonen.
             clipRect(0f, -40f, WIDTH, POCKET_TOP + 20f) {
