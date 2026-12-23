@@ -23,6 +23,7 @@ import app.fickserver.engine.ServerEnv
 import app.fickserver.engine.ServerType
 import app.fickserver.engine.addNote
 import app.fickserver.engine.Storage
+import app.fickserver.engine.Trash
 import app.fickserver.engine.dropOldPartials
 import app.fickserver.engine.safeFileName
 import app.fickserver.engine.startServer
@@ -232,7 +233,7 @@ class ServerManager(private val context: Context, private val settings: Settings
             val storage = if (type.usesFolder) storage(type) else null
             if (storage != null && storage.stat("") == null) throw IOException("Mappen saknas")
             // Rester efter filer som aldrig kom fram.
-            if (storage != null) scope.launch { runCatching { storage.dropOldPartials("") } }
+            if (storage != null) scope.launch { runCatching { storage.dropOldPartials("") }; runCatching { Trash(storage).clean() } }
             if (type.needsScreen) withTimeout(10_000) { foreground.first { type in it } }
             val source = sources[type] ?: openSource(type, config)?.also { sources[type] = it }
             // Utan det här släpper telefonen inte igenom det som tv-apparater ropar ut.

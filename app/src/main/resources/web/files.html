@@ -39,6 +39,9 @@ dialog.editor[open] { display: flex; }
 .row { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
 .row > :first-child { flex: 1; min-width: 0; }
 .stack input { margin-bottom: 4px; }
+.thrown { display: grid; gap: 8px; margin-bottom: 16px; }
+.thrown button { display: grid; justify-content: start; justify-items: start; gap: 2px; height: auto; padding: 12px 20px; text-align: left; border-radius: 20px; white-space: normal; overflow-wrap: anywhere; }
+.thrown small { font-weight: 400; color: var(--soft); }
 </style>
 </head>
 <body data-server="filer">
@@ -58,10 +61,12 @@ dialog.editor[open] { display: flex; }
   <nav class="crumbs" id="crumbs" aria-label="Mappar"></nav>
   <div id="uploads" aria-live="polite"></div>
   <p id="error" class="notice error" role="alert" hidden></p>
+  <div id="undo" class="notice row" role="status" hidden><span id="undoText"></span><button class="quiet" id="undoButton">Ångra</button></div>
   <button id="drop" hidden><b>Lämna in filer</b><span>Välj filer här, eller släpp dem i fönstret. Bara den som äger telefonen ser vad som har lämnats in.</span></button>
   <ul class="list" id="list" hidden></ul>
   <div class="empty" id="empty" hidden><p><b id="emptyTitle"></b></p><p class="soft" id="emptyHint"></p></div>
   <p class="soft" id="footer"></p>
+  <p id="trash" hidden><button class="quiet" id="openTrash">Papperskorgen</button></p>
 </main>
 <div id="chosen" hidden><b id="count" aria-live="polite"></b><button id="getChosen">Hämta</button><button id="moveChosen">Flytta</button><button id="deleteChosen">Ta bort</button><button id="stopChoosing" class="quiet">Klar</button></div>
 <script>
@@ -137,6 +142,7 @@ function draw(words = $("search").value.trim()) {
   $("emptyHint").textContent = words ? `Inget i den här mappen heter något med ”${words}”.`
     : canUpload ? "Ladda upp något, eller släpp filer i fönstret." : "Lägg till filer i appen på telefonen.";
   $("footer").textContent = data.more ? "Det finns fler träffar. Skriv mer för att hitta rätt." : data.free ? `${size(data.free)} ledigt på telefonen` : "";
+  $("trash").hidden = !data.trash;
 }
 
 // Stora mappar ritas lite i taget, när man närmar sig slutet av det som syns.
@@ -277,7 +283,7 @@ async function edit(item) {
 }
 
 const askDelete = (what, folder) => sheet(`Ta bort ${what}?`, (box, close) =>
-  box.append(el("p", { className: "soft", textContent: (folder ? "Allt i mappen följer med. " : "") + "Det går inte att ångra." }),
+  box.append(el("p", { className: "soft", textContent: (folder ? "Allt i mappen följer med. " : "") + "Det ligger kvar i papperskorgen i två veckor." }),
     buttons(["Ta bort", () => close(true), "danger"], ["Avbryt", () => close(false)])));
 
 function askFolder(moving) {
@@ -307,6 +313,50 @@ async function change(requests) {
   await load();
   if (problem) fail(problem);
 }
+/** Lägger i papperskorgen, och visar en knapp som hämtar tillbaka. */
+async function remove(all) {
+  const ids = [], stuck = [];
+  let problem = "";
+  for (const p of all) {
+    try {
+      const answer = await send("POST", "/api/delete?path=" + q(p)), text = await answer.text();
+      if (answer.ok) ids.push(text); else if (answer.status === 424) stuck.push(p); else problem ||= text;
+    } catch (e) { problem ||= reason(e); break; }
+  }
+  if (stuck.length && await sheet("Ta bort för gott?", (box, close) => box.append(
+    el("p", { className: "soft", textContent: `${stuck.length === 1 ? last(stuck[0]) : stuck.length + " saker"} går inte att lägga i papperskorgen, för mappen klarar inte att flytta filer. Det går inte att ångra.` }),
+    buttons(["Ta bort för gott", () => close(true), "danger"], ["Avbryt", () => close(false)])))) await change(stuck.map(p => `/api/delete?forever=1&path=${q(p)}`));
+  else { stopChoosing(); await load(); }
+  if (problem) fail(problem);
+  if (ids.length) offerUndo(ids);
+}
+let undoTimer;
+function offerUndo(ids) {
+  clearTimeout(undoTimer);
+  $("undoText").textContent = ids.length === 1 ? "Ligger i papperskorgen." : `${ids.length} saker ligger i papperskorgen.`;
+  $("undo").hidden = false;
+  $("undoButton").onclick = () => { $("undo").hidden = true; change(ids.map(id => "/api/trash/restore?id=" + id)); };
+  undoTimer = setTimeout(() => { $("undo").hidden = true; }, 15000);
+}
+$("openTrash").onclick = async () => {
+  let items;
+  try {
+    const answer = await send("GET", "/api/trash");
+    if (!answer.ok) throw new Error(await answer.text());
+    items = await answer.json();
+  } catch (e) { return fail(reason(e)); }
+  const days = item => Math.max(1, Math.ceil(14 - (Date.now() - item.deleted) / 864e5));
+  const wanted = await sheet("Papperskorgen", (box, close) => box.append(
+    el("p", { className: "soft", textContent: items.length ? "Tryck på det du vill lägga tillbaka." : "Den är tom." }),
+    el("div", { className: "thrown" }, ...items.map(item => el("button", { className: "quiet", onclick: () => close(item.id) },
+      el("b", { textContent: last(item.path) }), el("small", { textContent: [parent(item.path) && "Låg i " + parent(item.path), item.dir ? "Mapp" : size(item.size), days(item) === 1 ? "tas bort inom ett dygn" : `${days(item)} dagar kvar`].filter(Boolean).join(", ") })))),
+    buttons(...(items.length ? [["Töm papperskorgen", () => close("empty"), "danger"]] : []), ["Stäng", () => close(null)])));
+  $("undo").hidden = true;
+  if (wanted === "empty") {
+    if (await sheet("Töm papperskorgen?", (box, close) => box.append(el("p", { className: "soft", textContent: "Allt i den försvinner för gott." }),
+      buttons(["Töm", () => close(true), "danger"], ["Avbryt", () => close(false)])))) change(["/api/trash/empty"]);
+  } else if (wanted) change(["/api/trash/restore?id=" + wanted]);
+};
 const moveAll = async all => { const to = await askFolder(all); if (to !== null) change(all.map(p => `/api/move?path=${q(p)}&to=${q(to)}`)); };
 const zip = all => {
   // Alla valda ligger i samma mapp, utom i sökresultat. Då blir det en zip per mapp.
@@ -325,7 +375,7 @@ async function menu(item) {
   if (wanted === "share") share(item);
   if (wanted === "edit") edit(item);
   if (wanted === "move") moveAll([p]);
-  if (wanted === "delete" && await askDelete(item.name, item.dir)) change(["/api/delete?path=" + q(p)]);
+  if (wanted === "delete" && await askDelete(item.name, item.dir)) remove([p]);
   if (wanted === "name") {
     const name = await askName("Byt namn", item.name, "Spara");
     if (name && name !== item.name) change([`/api/move?path=${q(p)}&name=${q(name)}`]);
@@ -351,7 +401,7 @@ $("stopChoosing").onclick = stopChoosing;
 $("getChosen").onclick = () => zip([...chosen]);
 $("moveChosen").onclick = () => moveAll([...chosen]);
 $("deleteChosen").onclick = async () => {
-  if (await askDelete(chosen.size === 1 ? last([...chosen][0]) : `${chosen.size} valda`, data.items.some(i => i.dir && chosen.has(full(i))))) change([...chosen].map(p => "/api/delete?path=" + q(p)));
+  if (await askDelete(chosen.size === 1 ? last([...chosen][0]) : `${chosen.size} valda`, data.items.some(i => i.dir && chosen.has(full(i))))) remove([...chosen]);
 };
 
 // ---------- Ladda upp ----------

@@ -28,6 +28,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.io.readByteArray
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.OutputStream
@@ -47,6 +48,8 @@ private class Listing(
     val free: Long? = null,
     /** Det fanns fler träffar än som fick plats. */
     val more: Boolean = false,
+    /** Det finns något i papperskorgen. */
+    val trash: Boolean = false,
 )
 
 @Serializable
@@ -68,8 +71,11 @@ internal fun kindOf(entry: Entry) = if (entry.isDir) "folder" else when (content
 
 internal val ServerEnv.files get() = checkNotNull(storage) { "Servern saknar mapp" }
 
-internal fun ApplicationCall.queryPath() = cleanPath(request.queryParameters["path"].orEmpty())
-internal fun ApplicationCall.urlPath() = cleanPath(parameters.getAll("path").orEmpty().joinToString("/"))
+internal fun ApplicationCall.queryPath() = visible(cleanPath(request.queryParameters["path"].orEmpty()))
+internal fun ApplicationCall.urlPath() = visible(cleanPath(parameters.getAll("path").orEmpty().joinToString("/")))
+
+/** Det som har tagits bort ska inte gå att hämta med den gamla adressen lite ändrad. */
+private fun visible(path: String) = if (inTrash(path)) throw BadPathException() else path
 
 internal suspend fun ApplicationCall.notFound() = respondText("Filen finns inte", status = HttpStatusCode.NotFound)
 
@@ -86,7 +92,7 @@ private fun Route.listing(env: ServerEnv, include: (Entry) -> Boolean) = get("/a
         }
         val items = entries.filter { !it.name.startsWith(".") && include(it) }.sortedWith(folderOrder).map { itemOf(it) }
         val free = if (env.config.allowUpload) env.files.free() else null
-        json.encodeToString(Listing.serializer(), Listing(if (hidden) "" else path, env.config.allowUpload, env.config.allowDelete && !hidden, items, hidden, free))
+        json.encodeToString(Listing.serializer(), Listing(if (hidden) "" else path, env.config.allowUpload, env.config.allowDelete && !hidden, items, hidden, free, trash = env.config.allowDelete && !hidden && env.files.hasTrash()))
     }
     if (body == null) call.notFound() else call.respondJson(body)
 }
@@ -203,6 +209,7 @@ internal fun Route.filesRoutes(env: ServerEnv) {
     get("/") { call.respondPage("files.html") }
     listing(env) { true }
     val search = Search(storage, { true })
+    val trash = Trash(storage)
     search(env, search)
     suspend fun change(call: ApplicationCall, problem: String, block: () -> Unit) = try {
         tryChange(call, problem, block)
@@ -300,9 +307,47 @@ internal fun Route.filesRoutes(env: ServerEnv) {
         if (call.rejectForeign()) return@post
         if (!env.config.allowDelete || env.config.onlyReceive) return@post call.refuse(DELETE_OFF)
         val path = call.queryPath()
-        change(call, "Det gick inte att ta bort") {
-            storage.delete(path)
-            env.log.add(call.client, "tog bort ${fileName(path)}")
+        if (call.request.queryParameters["forever"] == "1") {
+            return@post change(call, "Det gick inte att ta bort") {
+                storage.delete(path)
+                env.log.add(call.client, "tog bort ${fileName(path)}")
+            }
+        }
+        val id = try {
+            withContext(Dispatchers.IO) { trash.put(path) }
+        } catch (_: FileNotFoundException) {
+            return@post call.notFound()
+        } catch (e: IOException) {
+            if (e is BadPathException) throw e
+            // Alla molnappar kan inte flytta filer. Sidan frågar då om det får tas bort på riktigt.
+            return@post call.respondText("Den här mappen klarar ingen papperskorg", status = HttpStatusCode.FailedDependency)
+        } finally {
+            search.forget()
+        }
+        env.log.add(call.client, "tog bort ${fileName(path)}")
+        call.respondText(id)
+    }
+
+    get("/api/trash") {
+        if (!env.config.allowDelete || env.config.onlyReceive) return@get call.refuse(DELETE_OFF)
+        val items = withContext(Dispatchers.IO) { trash.clean(); trash.items() }
+        call.respondJson(json.encodeToString(ListSerializer(Thrown.serializer()), items))
+    }
+
+    post("/api/trash/restore") {
+        if (call.rejectForeign()) return@post
+        if (!env.config.allowDelete || env.config.onlyReceive) return@post call.refuse(DELETE_OFF)
+        change(call, "Det gick inte att lägga tillbaka") {
+            env.log.add(call.client, "lade tillbaka ${fileName(trash.restore(call.request.queryParameters["id"].orEmpty()))}")
+        }
+    }
+
+    post("/api/trash/empty") {
+        if (call.rejectForeign()) return@post
+        if (!env.config.allowDelete || env.config.onlyReceive) return@post call.refuse(DELETE_OFF)
+        change(call, "Det gick inte att tömma papperskorgen") {
+            trash.empty()
+            env.log.add(call.client, "tömde papperskorgen")
         }
     }
 

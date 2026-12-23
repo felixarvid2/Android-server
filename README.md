@@ -26,6 +26,7 @@ Flera kan vara igång samtidigt. Det som kan visa något privat har en kod från
 - **Skicka stora filer utan att börja om.** Bryts nätet fortsätter uppladdningen i webbläsaren där den slutade. Hela mappar går att dra till fönstret.
 - **Skicka en enda fil.** *Dela med en länk* på filsidan ger en adress som fungerar utan kod i en timme, en dag eller en vecka. Byts koden slutar länken att gälla.
 - **Rätta en text på plats.** Med *Tillåt ändringar* går textfiler att ändra direkt i webbläsaren.
+- **Ångra.** Det som tas bort på filsidan ligger i en papperskorg i två veckor. Nätverksenheten och FTP tar bort på riktigt, som vanligt.
 - **Samla in filer.** Med *Bara inlämning* kan andra lämna filer men inte se vad som finns.
 - **Visa bilder på tv:n.** Slå på *Visa på tv*, så hittar tv-apparater med DLNA telefonen själva.
 - **Vakta ett rum.** Kamerans rörelsevakt sparar en bild när något rör sig.

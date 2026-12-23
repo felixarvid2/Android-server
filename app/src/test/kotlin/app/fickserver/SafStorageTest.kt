@@ -86,6 +86,7 @@ class CountingProvider : DocumentsProvider() {
     }
 
     override fun moveDocument(id: String, from: String, to: String): String {
+        if (!canRename) throw UnsupportedOperationException("Går inte")
         val target = File(file(to), file(id).name)
         check(file(id).renameTo(target))
         return id(target)
@@ -218,5 +219,22 @@ class SafStorageTest {
         assertEquals("ny", File(temp.root, "a.txt").readText())
         assertEquals("två", File(temp.root, "b.txt").readText())
         assertEquals(setOf("a.txt", "b.txt"), temp.root.list()!!.toSet())
+    }
+
+    @Test fun papperskorgenFungerarMedEnValdMapp() {
+        File(temp.root, "Resor/2024").mkdirs()
+        File(temp.root, "Resor/2024/a.txt").writeText("ett")
+        val trash = app.fickserver.engine.Trash(storage)
+        val id = trash.put("Resor/2024/a.txt")
+        assertNull(storage.stat("Resor/2024/a.txt"))
+        assertEquals("Resor/2024/a.txt", trash.items().single().path)
+        assertEquals("Resor/2024/a.txt", trash.restore(id))
+        assertEquals("ett", File(temp.root, "Resor/2024/a.txt").readText())
+
+        // Kan mappen inte flytta filer ska filen ligga kvar orörd, och inget skräp bli över.
+        CountingProvider.canRename = false
+        assertThrows(IOException::class.java) { trash.put("Resor/2024/a.txt") }
+        assertEquals("ett", File(temp.root, "Resor/2024/a.txt").readText())
+        assertTrue(trash.items().isEmpty())
     }
 }

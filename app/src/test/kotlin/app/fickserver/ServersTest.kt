@@ -1247,4 +1247,53 @@ class ServersTest {
         assertEquals("Får ändra sin röst men inte rösta igen", 200, vote(old))
         assertTrue(request("GET", "/api/poll").body().replace(" ", "").contains("\"votes\":[1,0]"))
     }
+
+    @Test fun papperskorgenGerTillbaka() {
+        val root = start(ServerType.FILES) { it.copy(allowDelete = true) }
+        File(root, "Resor/2024").mkdirs()
+        val file = File(root, "Resor/2024/kvitto.txt").apply { writeText("först") }
+        fun post(path: String) = request("POST", path, null, APP_HEADER, "1")
+        assertFalse("\"trash\":true" in request("GET", "/api/list").body())
+        val id = post("/api/delete?path=Resor/2024/kvitto.txt").body()
+        assertFalse(file.exists())
+        assertTrue("\"trash\":true" in request("GET", "/api/list").body())
+        assertFalse("papperskorg" in request("GET", "/api/list").body())
+        assertTrue("\"path\":\"Resor/2024/kvitto.txt\"" in request("GET", "/api/trash").body())
+        // Den gamla filen går inte att hämta förbi papperskorgen.
+        for (path in listOf("/fil/.papperskorg/$id/Resor/2024/kvitto.txt", "/api/list?path=.PAPPERSKORG", "/zip?path=.papperskorg")) assertTrue(path, request("GET", path).statusCode() in 400..404)
+        assertEquals(403, request("POST", "/api/trash/restore?id=$id").statusCode())
+        for (wrong in listOf("", "..", "../..", "1234567890123-0", "$id/..")) assertEquals(wrong, 409, post("/api/trash/restore?id=$wrong").statusCode())
+
+        // Mappen har hunnit försvinna, och kommer tillbaka tillsammans med filen.
+        post("/api/delete?path=Resor")
+        assertEquals(200, post("/api/trash/restore?id=$id").statusCode())
+        assertEquals("först", file.readText())
+        // En ny fil med samma namn skrivs aldrig över.
+        val again = post("/api/delete?path=Resor/2024/kvitto.txt").body()
+        file.writeText("nytt")
+        post("/api/trash/restore?id=$again")
+        assertEquals("nytt", file.readText())
+        assertEquals("först", File(root, "Resor/2024/kvitto (1).txt").readText())
+        post("/api/trash/empty")
+        assertFalse(File(root, ".papperskorg").exists())
+        assertEquals(404, post("/api/delete?path=finns-inte").statusCode())
+        assertEquals(200, post("/api/delete?forever=1&path=Resor").statusCode())
+        assertEquals(listOf<String>(), root.list()!!.toList())
+    }
+
+    @Test fun papperskorgenTomsEfterTvaVeckor() {
+        val root = temp.newFolder()
+        var now = 1_800_000_000_000
+        val trash = Trash(FileStorage(root)) { now }
+        File(root, "a").writeText("a"); File(root, "b").writeText("b"); File(root, "c").writeText("c")
+        trash.put("a")
+        now += 8 * 24 * 3600_000L
+        val b = trash.put("b")
+        assertEquals(listOf("b", "a"), trash.items().map { it.path })
+        now += 7 * 24 * 3600_000L
+        trash.put("c")
+        assertEquals(listOf("c", "b"), trash.items().map { it.path })
+        trash.restore(b)
+        assertEquals("b", File(root, "b").readText())
+    }
 }
