@@ -25,6 +25,7 @@ import app.fickserver.engine.Storage
 import app.fickserver.engine.freeName
 import app.fickserver.engine.safeFileName
 import app.fickserver.engine.startServer
+import app.fickserver.engine.unzip
 import app.fickserver.engine.write
 import app.fickserver.ui.info
 import kotlinx.coroutines.CancellationException
@@ -305,8 +306,10 @@ class ServerManager(private val context: Context, private val settings: Settings
                 val name = safeFileName(displayName(uri)) ?: "fil"
                 // En ny version av webbplatsens index.html ska ersätta den gamla.
                 val target = if (type == ServerType.WEBSITE) name else storage.freeName("", name)
-                val input = context.contentResolver.openInputStream(uri) ?: throw IOException("Tom fil")
-                input.use { storage.write(target) { out -> it.copyTo(out, 64 * 1024) } }
+                fun open() = context.contentResolver.openInputStream(uri) ?: throw IOException("Tom fil")
+                // En hel webbplats är lättast att flytta som en zip-fil.
+                if (type == ServerType.WEBSITE && name.endsWith(".zip", ignoreCase = true)) return@count storage.unzip(::open) > 0
+                open().use { storage.write(target) { out -> it.copyTo(out, 64 * 1024) } }
                 true
             } catch (e: Exception) {
                 // Appen som filen kommer från kan svara med nästan vilket fel som helst.

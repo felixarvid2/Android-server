@@ -383,7 +383,7 @@ private fun Content(type: ServerType, config: ServerConfig, configure: ((ServerC
             ActionRow(R.drawable.ic_edit, "Skriv din sida", config.title.ifBlank { "Rubrik och text, ingen kod behövs" }, onClick = onEditPage)
             RowDivider()
         }
-        ActionRow(R.drawable.ic_add_file, "Lägg till filer", "Kopierar filer till mappen som delas") {
+        ActionRow(R.drawable.ic_add_file, "Lägg till filer", if (type == ServerType.WEBSITE) "HTML, bilder eller hela sidan som en zip-fil" else "Kopierar filer till mappen som delas") {
             pickFiles.launch(arrayOf("*/*"))
         }
         RowDivider()

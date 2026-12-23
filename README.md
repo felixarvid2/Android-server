@@ -21,6 +21,15 @@ En Android-app som gör telefonen till en server. Välj vad den ska göra, tryck
 
 Flera kan vara igång samtidigt. Det som kan visa något privat har en kod från början.
 
+### Några saker som går att göra
+
+- **Skicka stora filer utan att börja om.** Bryts nätet fortsätter uppladdningen i webbläsaren där den slutade. Hela mappar går att dra till fönstret.
+- **Samla in filer.** Med *Bara inlämning* kan andra lämna filer men inte se vad som finns.
+- **Visa bilder på tv:n.** Slå på *Visa på tv*, så hittar tv-apparater med DLNA telefonen själva.
+- **Vakta ett rum.** Kamerans rörelsevakt sparar en bild när något rör sig.
+- **Dela från andra appar.** Välj Fickserver i Androids delningsruta, så startar servern med filen.
+- **Stäng av i tid.** Varje server kan stänga av sig själv efter en stund, och en snabbknapp i telefonens panel startar och stoppar utan att appen öppnas.
+
 ## Nå telefonen från internet
 
 Varje server har fem sätt att välja mellan, och en knapp som kopplar bort den igen.
@@ -69,6 +78,12 @@ Testerna ritar också alla skärmar till `app/build/skarmbilder/`, så att en ä
 SKRIV_BILDER=1 ./gradlew :app:testDebugUnitTest --tests '*WebArtTest*'
 ```
 
+Hastigheten mäts med riktiga servrar och skrivs till `app/build/hastighet.txt`:
+
+```sh
+MATNING=1 ./gradlew :app:testDebugUnitTest --tests '*SpeedTest*'
+```
+
 | Mapp | Innehåll |
 |---|---|
 | `engine` | Servrarna, i ren Kotlin utan Android så att de går att testa med riktiga anslutningar |
@@ -88,6 +103,7 @@ Google Play begränsar appar som hämtar körbar kod. Räkna med att Docker-prog
 ## Säkerhet
 
 - Trafiken på det egna nätverket är okrypterad `http`, precis som hos de flesta prylar i hemmet. Använd Tailscale eller en länk om andra kan lyssna.
+- *Visa på tv* släpper in enheter på det egna nätverket utan kod, men bara till bilder, film och ljud. Det pausas när servern nås från internet.
 - Fem felaktiga koder ger en minuts paus. Via internetlänk är gränsen trettio, eftersom alla besökare då delar adress.
 - Nycklarna till länktjänsterna är inbyggda i appen, så en falsk server avvisas. Nyckeln till en egen server godkänner du första gången.
 

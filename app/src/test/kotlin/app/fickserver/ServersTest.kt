@@ -356,6 +356,22 @@ class ServersTest {
         assertEquals(0, folder.list()!!.size)
     }
 
+    private fun zipOf(vararg files: Pair<String, String>) = ByteArrayOutputStream().also { out ->
+        java.util.zip.ZipOutputStream(out).use { zip -> files.forEach { (name, text) -> zip.putNextEntry(java.util.zip.ZipEntry(name)); zip.write(text.toByteArray()) } }
+    }.toByteArray()
+
+    @Test fun aWebsiteCanArriveAsZip() {
+        val storage = FileStorage(File(temp.root, "webb"))
+        val site = zipOf("sida/index.html" to "ny", "sida/bild/å.svg" to "<svg/>", "__MACOSX/sida/._index.html" to "x", "sida/.DS_Store" to "x")
+        storage.write("index.html") { it.write("gammal".toByteArray()) }
+        assertEquals(2, storage.unzip { site.inputStream() })
+        assertEquals("ny", File(temp.root, "webb/index.html").readText())
+        assertEquals("<svg/>", File(temp.root, "webb/bild/å.svg").readText())
+        assertThrows(java.io.IOException::class.java) { storage.unzip { zipOf("a.txt" to "a", "../ute.txt" to "x").inputStream() } }
+        assertFalse(File(temp.root, "ute.txt").exists())
+        assertThrows(java.io.IOException::class.java) { storage.unzip { "inte en zip".byteInputStream() } }
+    }
+
     @Test fun largeFileSurvivesRoundTrip() {
         val root = start(ServerType.FILES)
         val data = ByteArray(20_000_000) { (it * 31).toByte() }

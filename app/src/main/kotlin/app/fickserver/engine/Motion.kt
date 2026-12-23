@@ -43,7 +43,7 @@ class MotionLog(private val folder: File, private val keep: Int = 200) {
     }
 
     /** Nyast först. */
-    fun all(): List<Long> = times.reversed()
+    fun all(): List<Long> = times.toList().asReversed()
     fun get(time: Long): ByteArray? = if (time in times) runCatching { File(folder, "$time.jpg").readBytes() }.getOrNull() else null
 
     @Synchronized

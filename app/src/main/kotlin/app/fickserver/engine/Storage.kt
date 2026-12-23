@@ -18,6 +18,7 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.EnumSet
 import java.util.UUID
+import java.util.zip.ZipInputStream
 
 data class Entry(val name: String, val isDir: Boolean, val size: Long, val modified: Long)
 
@@ -120,6 +121,54 @@ inline fun Storage.write(path: String, block: (OutputStream) -> Unit) {
         runCatching { delete(partial) }
         throw e
     }
+}
+
+private const val MAX_UNZIPPED = 2_000_000_000L
+
+/**
+ * Packar upp en zip-fil, till exempel en färdig webbplats. Ligger allt i en enda mapp hamnar innehållet direkt i
+ * roten, för annars hittas inte index.html. [open] anropas två gånger. Returnerar antalet filer.
+ */
+fun Storage.unzip(open: () -> InputStream): Int {
+    // Mac lägger till en egen mapp med dolda uppgifter.
+    fun wanted(path: String) = path.isNotEmpty() && path.split('/').none { it.startsWith(".") || it == "__MACOSX" }
+    fun each(block: (path: String, input: InputStream) -> Unit) = ZipInputStream(open().buffered(64 * 1024)).use { zip ->
+        while (true) {
+            val entry = zip.nextEntry ?: break
+            // cleanPath avvisar sökvägar som försöker ta sig ut ur mappen.
+            val path = cleanPath(entry.name)
+            if (!entry.isDirectory && wanted(path)) block(path, zip)
+        }
+    }
+
+    val paths = ArrayList<String>()
+    each { path, _ -> paths += path }
+    if (paths.isEmpty() || paths.size > 20_000) throw IOException("Zip-filen går inte att packa upp")
+    val top = paths[0].substringBefore('/', "").takeIf { top -> top.isNotEmpty() && paths.all { it.startsWith("$top/") } }
+
+    val made = HashSet<String>()
+    fun folder(path: String) {
+        if (path.isEmpty() || !made.add(path)) return
+        folder(parentPath(path))
+        if (stat(path) == null) mkdir(path)
+    }
+    var left = minOf(MAX_UNZIPPED, free() ?: MAX_UNZIPPED)
+    each { full, input ->
+        val path = if (top == null) full else full.removePrefix("$top/")
+        folder(parentPath(path))
+        write(path) { out ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                left -= n
+                // En liten zip-fil kan vara gjord för att bli oändligt stor.
+                if (left < 0) throw IOException("Får inte plats")
+                out.write(buffer, 0, n)
+            }
+        }
+    }
+    return paths.size
 }
 
 /** Tar bort halva filer som ingen har fortsatt på. */
