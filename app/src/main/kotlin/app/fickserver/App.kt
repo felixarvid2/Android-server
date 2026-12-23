@@ -7,6 +7,7 @@ import android.net.Network
 import android.util.Log
 import androidx.core.content.getSystemService
 import app.fickserver.data.Settings
+import app.fickserver.engine.ServerType
 import app.fickserver.service.ProgramManager
 import app.fickserver.service.PublicAccess
 import app.fickserver.service.ServerManager
@@ -23,6 +24,22 @@ class App : Application() {
     /** Sidan som en notis ska öppna. */
     val show = MutableStateFlow<String?>(null)
     val programs by lazy { ProgramManager(this, settings, publicAccess) }
+
+    /** Det som var igång när telefonen stängde appen utan att starta den igen. */
+    val interrupted = MutableStateFlow(Interrupted())
+    private var lookedForInterruption = false
+
+    /** Många telefoner stänger appar för att spara batteri. Den som öppnar appen ska få veta det, inte bara se att allt är av. */
+    fun noticeInterruption() {
+        if (lookedForInterruption) return
+        lookedForInterruption = true
+        if (servers.active.isNotEmpty() || programs.active.isNotEmpty()) return
+        // Skärmdelning kräver ett nytt godkännande, så den startas för hand.
+        interrupted.value = Interrupted(settings.active - ServerType.SCREEN, settings.activePrograms.filterTo(HashSet()) { settings.program(it) != null })
+        // Sägs bara en gång.
+        settings.active = emptySet()
+        settings.activePrograms = emptySet()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -48,5 +65,7 @@ class App : Application() {
         runCatching { getSystemService<ConnectivityManager>()?.registerDefaultNetworkCallback(callback) }
     }
 }
+
+class Interrupted(val servers: Set<ServerType> = emptySet(), val programs: Set<String> = emptySet())
 
 val Context.app get() = applicationContext as App

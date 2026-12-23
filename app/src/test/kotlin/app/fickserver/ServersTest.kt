@@ -837,6 +837,8 @@ class ServersTest {
         client.connect(org.eclipse.paho.client.mqttv3.MqttConnectOptions().apply {
             userName = "mobil"
             this.password = password.toCharArray()
+            // Klientens egen räknare hinner inte alltid med, och då vägrar den skicka fast servern har svarat.
+            maxInflight = 1_000
             setWill("status/$id", "borta".toByteArray(), 1, false)
         })
         return client

@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -66,6 +67,8 @@ fun HomeScreen(
     onToggle: (ServerType) -> Unit,
     onToggleProgram: (String) -> Unit,
     onHelp: () -> Unit,
+    interrupted: List<String> = emptyList(),
+    onRestart: () -> Unit = {},
 ) {
     val app = LocalContext.current.app
     val on = serverOrder.filter { states.getValue(it).active }
@@ -94,6 +97,19 @@ fun HomeScreen(
                 on.map { it.info.lit } + programsOn.filter { programStates[it.id] is ProgramState.Running }.map { it.info.lit },
                 running - loading, loading > 0, address, columns > 2, onHelp,
             )
+        }
+        if (interrupted.isNotEmpty() && running == 0) item(key = "avbrott", span = { GridItemSpan(maxLineSpan) }) {
+            Surface(Modifier.fillMaxWidth().animateItem(), shape = cardShape, color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.padding(20.dp, 18.dp), Arrangement.spacedBy(6.dp)) {
+                    TileName("Telefonen stängde appen")
+                    val names = if (interrupted.size == 1) interrupted[0] else interrupted.dropLast(1).joinToString(", ") + " och " + interrupted.last()
+                    Text(
+                        "$names stängdes av. Händer det ofta kan du stänga av batterisparläget under Hjälp.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Button(onRestart, Modifier.padding(top = 6.dp)) { Text("Starta igen") }
+                }
+            }
         }
         items(on, key = { it.id }, span = { GridItemSpan(minOf(2, maxLineSpan)) }) { type ->
             val starting = states.getValue(type) is ServerState.Starting

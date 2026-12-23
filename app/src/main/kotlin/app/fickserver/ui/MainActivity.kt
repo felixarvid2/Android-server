@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.fickserver.Interrupted
 import app.fickserver.app
 import app.fickserver.engine.ServerType
 import app.fickserver.programs.recipes
@@ -67,6 +68,7 @@ import app.fickserver.service.PhoneAddresses
 import app.fickserver.service.ProgramState
 import app.fickserver.service.PublicState
 import app.fickserver.service.ServerState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 
@@ -127,6 +129,14 @@ private fun Main() {
     val isProgram = programs.any { it.id == screen } || recipes.any { it.id == screen }
 
     BackHandler(screen != HOME, if (isProgram) leaveProgram else home)
+    val interrupted by app.interrupted.collectAsStateWithLifecycle()
+    val running = states.values.any { it.active } || programStates.values.any { it.active }
+    LaunchedEffect(running) {
+        if (running) app.interrupted.value = Interrupted()
+        // Android kan vara på väg att starta om servrarna själv.
+        delay(2_000)
+        app.noticeInterruption()
+    }
     val asked by app.show.collectAsStateWithLifecycle()
     LaunchedEffect(asked) {
         ServerType.byId(asked)?.let { screen = it.id }
@@ -167,8 +177,12 @@ private fun Main() {
                     )
                     else -> HomeScreen(
                         states, configs, programs, programStates, public, addresses.local, insets, grid, shared, { screen = it }, toggle,
-                        { app.programs.toggle(it) },
-                    ) { screen = HELP }
+                        { app.programs.toggle(it) }, { screen = HELP },
+                        interrupted.servers.map { it.info.name } + programs.filter { it.id in interrupted.programs }.map { it.name },
+                    ) {
+                        interrupted.servers.forEach(toggle)
+                        interrupted.programs.forEach { app.programs.start(it) }
+                    }
                 } }
             }
             val incoming by app.incoming.collectAsStateWithLifecycle()
