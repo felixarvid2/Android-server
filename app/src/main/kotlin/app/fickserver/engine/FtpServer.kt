@@ -25,7 +25,7 @@ private const val MAX_LINE = 4_096
  * Bara passivt läge stöds, det är vad alla moderna program använder.
  */
 internal class FtpServer(private val env: ServerEnv) : RunningServer {
-    private val clients = ConcurrentHashMap.newKeySet<Socket>()
+    private val clients = ConcurrentHashMap<Socket, Idle>()
     private val guard = LoginGuard()
     private lateinit var listener: ServerSocket
 
@@ -41,14 +41,15 @@ internal class FtpServer(private val env: ServerEnv) : RunningServer {
                     if (!listener.isClosed) Thread.sleep(200)
                     continue
                 }
-                if (HomeNetwork.isOutsider(socket.inetAddress) || clients.size >= MAX_CLIENTS || clients.count { it.inetAddress == socket.inetAddress } >= MAX_PER_ADDRESS) {
+                if (HomeNetwork.isOutsider(socket.inetAddress) || !hasRoomFor(socket.inetAddress)) {
                     socket.close()
                     continue
                 }
-                clients += socket
+                val idle = Idle()
+                clients[socket] = idle
                 val client = Thread {
                     try {
-                        socket.use { FtpSession(env, guard, it).run() }
+                        socket.use { FtpSession(env, guard, it, idle).run() }
                     } catch (_: IOException) {
                         // Klienten försvann. Det är vardag på ett trådlöst nät.
                     } catch (e: Throwable) {
@@ -69,13 +70,38 @@ internal class FtpServer(private val env: ServerEnv) : RunningServer {
         }
     }
 
+    /**
+     * När nätet försvinner märks det inte här, så gamla anslutningar ligger kvar länge. Den som ansluter på nytt får
+     * därför ta över platsen från sin egen anslutning som har varit tyst längst, men aldrig mitt i en överföring.
+     */
+    private fun hasRoomFor(address: InetAddress): Boolean {
+        val own = clients.entries.filter { it.key.inetAddress == address }
+        if (own.size < MAX_PER_ADDRESS && clients.size < MAX_CLIENTS) return true
+        val oldest = own.filter { it.value.since != 0L }.minByOrNull { it.value.since } ?: return false
+        clients -= oldest.key
+        runCatching { oldest.key.close() }
+        runCatching { oldest.value.waiting?.close() }
+        return true
+    }
+
     override fun stop() {
         listener.close()
-        clients.forEach { runCatching { it.close() } }
+        clients.keys.forEach { runCatching { it.close() } }
     }
 }
 
-private class FtpSession(private val env: ServerEnv, private val guard: LoginGuard, private val control: Socket) {
+/** När anslutningen blev tyst, eller 0 medan den arbetar. */
+private class Idle {
+    @Volatile var since = System.nanoTime()
+
+    /** Porten där klienten ska hämta eller lämna data, medan vi väntar på den. */
+    @Volatile var waiting: ServerSocket? = null
+
+    fun begin() { since = System.nanoTime() }
+    fun end() { since = 0 }
+}
+
+private class FtpSession(private val env: ServerEnv, private val guard: LoginGuard, private val control: Socket, private val idle: Idle) {
     private val storage = checkNotNull(env.storage) { "Servern saknar mapp" }
     private val password = env.config.password?.takeIf { it.isNotEmpty() }
     private val client = control.inetAddress.hostAddress.orEmpty()
@@ -93,7 +119,9 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
         reply(220, "Fickserver")
         try {
             while (true) {
+                idle.begin()
                 val line = readLine() ?: break
+                idle.end()
                 val command = line.substringBefore(' ').uppercase(Locale.ROOT)
                 val argument = line.substringAfter(' ', "")
                 if (command == "QUIT") {
@@ -276,7 +304,10 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
         passive = null
         reply(150, "Börjar")
         val problem = try {
+            idle.waiting = server
+            idle.begin()
             server.use { it.accept() }.use { data ->
+                idle.end()
                 if (data.inetAddress != control.inetAddress) throw IOException("Fel avsändare")
                 data.soTimeout = 60_000
                 block(data)

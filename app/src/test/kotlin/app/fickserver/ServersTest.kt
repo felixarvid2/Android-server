@@ -915,9 +915,11 @@ class ServersTest {
         val silent = List(30) { Socket("127.0.0.1", port) }
         try {
             Thread.sleep(500)
-            // Minst hälften ska ha nekats, så att det finns plats kvar åt andra.
-            val refused = silent.count { s -> s.soTimeout = 300; runCatching { String(s.getInputStream().readNBytes(3)) }.getOrNull() != "220" }
-            assertTrue("$refused", refused >= 15)
+            // Minst hälften ska ha stängts, så att det finns plats kvar åt andra.
+            val open = silent.map { s -> s.soTimeout = 200; runCatching { s.getInputStream().readAllBytes() }.exceptionOrNull() is java.net.SocketTimeoutException }
+            assertEquals(15, open.count { it })
+            // De senaste är de som lever. De äldsta kan ha blivit kvar från ett nät som försvann.
+            assertTrue("$open", open.takeLast(15).all { it })
         } finally {
             silent.forEach { it.close() }
         }

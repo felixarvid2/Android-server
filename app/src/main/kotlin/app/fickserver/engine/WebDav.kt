@@ -123,6 +123,7 @@ private class WebDavCall(private val env: ServerEnv, private val storage: Storag
         if (safeFileName(name) != name) return answer(HttpStatusCode.BadRequest)
         val existing = io { storage.stat(path) }
         if (existing?.isDir == true) return answer(HttpStatusCode.MethodNotAllowed)
+        if (existing == null && io { storage.stat(parentPath(path)) }?.isDir != true) return answer(HttpStatusCode.Conflict)
         // Windows skapar en tom fil först och fyller den sedan. Det räknas inte som att skriva över.
         if (existing != null && existing.size > 0 && !env.config.allowDelete) return answer(HttpStatusCode.Forbidden)
         if (!io { saveBody(call, storage, path) { env.config.allowDelete || it.size == 0L } }) return answer(HttpStatusCode.InsufficientStorage)

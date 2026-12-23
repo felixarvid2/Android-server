@@ -131,6 +131,7 @@ internal class MqttBroker(private val env: ServerEnv) : RunningServer {
 
         fun run() {
             socket.soTimeout = 10_000
+            socket.keepAlive = true
             socket.tcpNoDelay = true
             val first = readPacket() ?: return
             if (first.type != 1 || !connect(Reader(first.body))) return
