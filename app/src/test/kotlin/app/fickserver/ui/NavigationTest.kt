@@ -4,10 +4,13 @@ import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,5 +48,16 @@ class NavigationTest {
         film("ut")
         compose.mainClock.advanceTimeBy(2000)
         compose.onNodeWithContentDescription("Starta Fildelning").assertExists()
+    }
+
+    @Test fun bytKod() {
+        compose.onNodeWithText("Fildelning").performClick()
+        compose.onNodeWithText("Kod").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).performTextReplacement("nykod77")
+        compose.onNodeWithText("Spara").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithText("nykod77", substring = true).assertExists()
     }
 }

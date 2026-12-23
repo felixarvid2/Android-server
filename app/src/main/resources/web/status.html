@@ -9,6 +9,8 @@ dl > div { padding: 18px 20px; border-radius: 26px; background: var(--surface); 
 dt { color: var(--soft); font-size: .95rem; }
 dd { margin: 2px 0 0; font-size: 1.7rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
 dl > .wide { grid-column: span 2; }
+/* Två spalter: den sista fyller raden om den annars skulle stå ensam. */
+@media (max-width: 639px) { dl > div:not(.wide):last-child:nth-child(odd) { grid-column: span 2; } }
 .meter { height: 14px; margin-top: 14px; border-radius: 7px; overflow: hidden; background: var(--line); }
 .meter i { display: block; height: 100%; min-width: 14px; border-radius: 7px; background: var(--lit); transition: width .4s; }
 .meter.low i { background: #ff7a66; }

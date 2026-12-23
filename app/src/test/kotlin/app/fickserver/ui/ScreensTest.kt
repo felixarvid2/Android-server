@@ -194,4 +194,14 @@ class ScreensTest {
         ProgramScreen("node-red", nodeRed, ProgramState.Running, PublicState.Off, addresses, insets, Modifier, {})
     }
     @Test fun fel() = shoot("fel", "h800dp") { Server(ServerType.CHAT, ServerState.Failed("Port 8084 används redan av en annan app. Välj en annan under Inställningar.")) }
+
+    @Test fun andra() = shoot("andra", "h1300dp") {
+        Column(Modifier.padding(24.dp), Arrangement.spacedBy(16.dp)) {
+            EditContent("Välj kod", listOf(Field("Kod", "482913")), "Minst fyra tecken. En längre kod är säkrare.", { true }, "Spara", {}, {}, {})
+            EditContent(
+                "Egen server", listOf(Field("Adress", "exempel.se"), Field("SSH-port", "22", number = true), Field("Lösenord, eller tomt för nyckel", "hemligt", secret = true)),
+                "För dig som har en server på internet.", { false }, "Anslut", {}, {}, {},
+            )
+        }
+    }
 }

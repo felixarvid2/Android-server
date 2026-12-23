@@ -27,8 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -176,12 +174,12 @@ private fun Link(target: PublicTarget, method: PublicMethod, publish: (PublicMet
 
 @Composable
 private fun ConfirmSheet(note: String, method: PublicMethod, onDismiss: () -> Unit, onConfirm: () -> Unit) =
-    Sheet(onDismiss) { ConfirmContent(note, method, onDismiss, onConfirm) }
+    Sheet(onDismiss) { close -> ConfirmContent(note, method, close, onConfirm) }
 
 @Composable
 internal fun ConfirmContent(note: String, method: PublicMethod, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     val way = ways.getValue(method)
-    Text(way.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+    SheetTitle(way.name)
     RouteView(method.route, null, Modifier.padding(vertical = 4.dp))
     Text(way.about, style = MaterialTheme.typography.bodyMedium)
     Row(
@@ -192,12 +190,6 @@ internal fun ConfirmContent(note: String, method: PublicMethod, onDismiss: () ->
         Text(note, style = MaterialTheme.typography.titleSmall)
     }
     SheetButtons("Öppna mot internet", { onConfirm(); onDismiss() }, "Avbryt", onDismiss)
-}
-
-@Composable
-private fun SheetButtons(yes: String, onYes: () -> Unit, no: String, onNo: () -> Unit) = Column {
-    Button(onYes, Modifier.fillMaxWidth().heightIn(min = 58.dp)) { Text(yes, style = MaterialTheme.typography.titleMedium) }
-    TextButton(onNo, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(no) }
 }
 
 fun accessNote(mayBeOpen: Boolean, password: String?) = when {
@@ -240,14 +232,14 @@ private fun TailscaleSheet(target: PublicTarget, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val address = target.tailscale
     val url = target.url(address.orEmpty())
-    Sheet(onDismiss) {
-        Text("Privat med Tailscale", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+    Sheet(onDismiss) { close ->
+        SheetTitle("Privat med Tailscale")
         RouteView(tailscaleRoute, target.info.lit.takeIf { address != null }, Modifier.padding(vertical = 4.dp), rememberMotion(address != null))
         if (address != null) {
             Text("Använd den här adressen på dina andra enheter med Tailscale, var du än är.", style = MaterialTheme.typography.bodyMedium)
             SelectionContainer { Text(url, style = MaterialTheme.typography.headlineSmall) }
             val copy = rememberCopy(url)
-            SheetButtons("Kopiera adressen", { copy(); onDismiss() }, "Stäng", onDismiss)
+            SheetButtons("Kopiera adressen", { copy(); close() }, "Stäng", close)
         } else {
             Text(
                 "Tailscale är en gratis VPN-app som binder ihop dina egna enheter. Ingen annan kan nå servern, och trafiken är krypterad hela vägen.",
@@ -260,7 +252,7 @@ private fun TailscaleSheet(target: PublicTarget, onDismiss: () -> Unit) {
                     "Kom tillbaka hit, så visas adressen.",
                 ), Modifier,
             )
-            SheetButtons("Hämta Tailscale", { context.openTailscale(); onDismiss() }, "Stäng", onDismiss)
+            SheetButtons("Hämta Tailscale", { context.openTailscale(); close() }, "Stäng", close)
         }
     }
 }

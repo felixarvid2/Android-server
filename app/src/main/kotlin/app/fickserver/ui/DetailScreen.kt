@@ -23,22 +23,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,12 +44,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -61,9 +62,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -456,6 +460,7 @@ fun Events(activity: Activity) = Section("Senaste händelser") {
 
 class Field(val label: String, val value: String, val number: Boolean = false, val lines: Int = 1, val secret: Boolean = false)
 
+/** En ruta där man ändrar något. */
 @Composable
 fun EditDialog(
     title: String,
@@ -467,29 +472,56 @@ fun EditDialog(
     closeOnSave: Boolean = true,
     onDismiss: () -> Unit,
     onSave: (List<String>) -> Unit,
+) = Sheet(onDismiss) { close ->
+    EditContent(title, fields, help, valid, saveLabel, extra, close) {
+        onSave(it)
+        if (closeOnSave) close()
+    }
+}
+
+@Composable
+internal fun EditContent(
+    title: String,
+    fields: List<Field>,
+    help: String,
+    valid: (List<String>) -> Boolean,
+    saveLabel: String,
+    extra: @Composable () -> Unit,
+    onCancel: () -> Unit,
+    onSave: (List<String>) -> Unit,
 ) {
-    var values by rememberSaveable { mutableStateOf(fields.map { it.value }) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title, style = MaterialTheme.typography.headlineSmall) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
-                fields.forEachIndexed { i, field ->
-                    OutlinedTextField(
-                        values[i], { new -> values = values.toMutableList().also { it[i] = new } }, Modifier.fillMaxWidth(),
-                        label = { Text(field.label) }, singleLine = field.lines == 1, minLines = field.lines, maxLines = 8,
-                        keyboardOptions = KeyboardOptions(keyboardType = if (field.number) KeyboardType.Number else if (field.secret) KeyboardType.Password else KeyboardType.Text),
-                        visualTransformation = if (field.secret) PasswordVisualTransformation() else VisualTransformation.None,
-                        shape = RoundedCornerShape(16.dp),
-                    )
-                }
-                Text(help, style = MaterialTheme.typography.bodySmall)
-                extra()
-            }
-        },
-        confirmButton = {
-            Button({ onSave(values); if (closeOnSave) onDismiss() }, enabled = valid(values)) { Text(saveLabel) }
-        },
-        dismissButton = { TextButton(onDismiss) { Text("Avbryt") } },
-    )
+    // Markören står efter det som redan är skrivet.
+    var values by rememberSaveable(stateSaver = listSaver({ list -> list.map { it.text } }, { list -> list.map { TextFieldValue(it, TextRange(it.length)) } })) {
+        mutableStateOf(fields.map { TextFieldValue(it.value, TextRange(it.value.length)) })
+    }
+    val texts = values.map { it.text }
+    val first = remember { FocusRequester() }
+    // Är det bara en sak att ändra kan man börja skriva direkt.
+    if (fields.size == 1) LaunchedEffect(Unit) {
+        delay(300)
+        first.requestFocus()
+    }
+    SheetTitle(title)
+    Text(help, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    fields.forEachIndexed { i, field ->
+        TextField(
+            values[i], { new -> values = values.toMutableList().also { it[i] = new } },
+            Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier),
+            textStyle = if (field.lines == 1) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
+            label = { Text(field.label) }, singleLine = field.lines == 1, minLines = field.lines, maxLines = 8,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (field.number) KeyboardType.Number else if (field.secret) KeyboardType.Password else KeyboardType.Text,
+                imeAction = if (field.lines > 1) ImeAction.Default else if (i < fields.lastIndex) ImeAction.Next else ImeAction.Done,
+            ),
+            keyboardActions = KeyboardActions(onDone = { if (valid(texts)) onSave(texts) }),
+            visualTransformation = if (field.secret) PasswordVisualTransformation() else VisualTransformation.None,
+            shape = RoundedCornerShape(18.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+            ),
+        )
+    }
+    extra()
+    SheetButtons(saveLabel, { onSave(texts) }, "Avbryt", onCancel, valid(texts))
 }

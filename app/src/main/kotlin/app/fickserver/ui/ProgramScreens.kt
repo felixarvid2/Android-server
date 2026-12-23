@@ -28,13 +28,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -412,13 +409,11 @@ private fun Edits(edit: Edit, program: Program, onDismiss: () -> Unit, onRemoved
             valid = { it[0].lines().all { line -> line.isBlank() || line.indexOf('=') > 0 } }, onDismiss = onDismiss,
         ) { (text) -> change { it.copy(env = text.lines().filter(String::isNotBlank).associate { line -> line.substringBefore('=').trim() to line.substringAfter('=') }) } }
         Edit.RUN -> RunDialog(program, onDismiss)
-        Edit.REMOVE -> AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("Ta bort ${program.name}?", style = MaterialTheme.typography.headlineSmall) },
-            text = { Text("Programmet och allt det har sparat raderas från telefonen. Det går inte att ångra.", style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = { Button({ onDismiss(); onRemoved(); manager.remove(program.id) }) { Text("Ta bort") } },
-            dismissButton = { TextButton(onDismiss) { Text("Avbryt") } },
-        )
+        Edit.REMOVE -> Sheet(onDismiss) { close ->
+            SheetTitle("Ta bort ${program.name}?")
+            Text("Programmet och allt det har sparat raderas från telefonen. Det går inte att ångra.", style = MaterialTheme.typography.bodyMedium)
+            SheetButtons("Ta bort", { onDismiss(); onRemoved(); manager.remove(program.id) }, "Avbryt", close, danger = true)
+        }
     }
 }
 
