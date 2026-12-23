@@ -44,7 +44,16 @@ class HostService : Service() {
         val programs = app.programs
         val resume = if (intent == null) app.settings.active.filterNot { it.needsScreen }.toSet() else emptySet()
         val resumePrograms = if (intent == null) app.settings.activePrograms else emptySet()
-        goForeground(servers.active + resume, programs.active + resumePrograms)
+        try {
+            goForeground(servers.active + resume, programs.active + resumePrograms)
+        } catch (e: IllegalStateException) {
+            // Från Android 12 kan systemet neka en omstart i bakgrunden. Då får servrarna vänta tills appen öppnas.
+            Log.w("Fickserver", "Tjänsten fick inte visa sin notis", e)
+            servers.stopAll()
+            programs.stopAll()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == STOP_ALL) {
             servers.stopAll()
             programs.stopAll()

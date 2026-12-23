@@ -356,6 +356,15 @@ class ServersTest {
         assertEquals(0, folder.list()!!.size)
     }
 
+    @Test fun notesFromThePhoneShareTheBoard() {
+        start(ServerType.NOTES)
+        assertTrue(addNote(temp.root, " från telefonen "))
+        assertEquals(200, request("POST", "/api/notes", "från webben", APP_HEADER, "1").statusCode())
+        assertTrue(addNote(temp.root, "sist"))
+        val texts = Regex("\"text\":\"([^\"]*)\"").findAll(request("GET", "/api/notes").body()).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("sist", "från webben", "från telefonen"), texts)
+    }
+
     private fun zipOf(vararg files: Pair<String, String>) = ByteArrayOutputStream().also { out ->
         java.util.zip.ZipOutputStream(out).use { zip -> files.forEach { (name, text) -> zip.putNextEntry(java.util.zip.ZipEntry(name)); zip.write(text.toByteArray()) } }
     }.toByteArray()

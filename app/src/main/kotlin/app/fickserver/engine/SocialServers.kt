@@ -33,6 +33,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -43,17 +44,28 @@ private suspend fun ApplicationCall.bodyText(max: Long): String = receiveChannel
 
 private const val NOTES = "anslag"
 
+/** En enda per fil, så att en lapp från appen och en från webben aldrig skriver över varandra. */
+private val boards = ConcurrentHashMap<File, JsonStore>()
+private fun board(folder: File?) = if (folder == null) JsonStore(null) else boards.computeIfAbsent(File(folder, "anslag.json")) { JsonStore(it) }
+
+private fun JsonStore.addNote(text: String): JsonObject? {
+    if (count(NOTES) >= 500) return null
+    return put(NOTES, null, JsonObject(mapOf("text" to JsonPrimitive(text), "time" to JsonPrimitive(System.currentTimeMillis()))))
+}
+
+/** Sätter upp en lapp från telefonen. Går lika bra när servern är avstängd. Falskt om tavlan är full. */
+fun addNote(folder: File, text: String): Boolean = board(folder).addNote(text.trim().take(20_000)) != null
+
 internal fun Route.notesRoutes(env: ServerEnv) {
-    val store = JsonStore(env.dataDir?.let { File(it, "anslag.json") })
+    val store = board(env.dataDir)
     get("/") { call.respondPage("notes.html") }
     get("/api/notes") { call.respondJson(JsonArray(store.all(NOTES).asReversed()).toString()) }
     post("/api/notes") {
         if (call.rejectForeign()) return@post
         val text = call.bodyText(20_000).trim()
         if (text.isEmpty()) return@post call.respondText("Lappen är tom", status = HttpStatusCode.BadRequest)
-        if (store.count(NOTES) >= 500) return@post call.respondText("Tavlan är full. Ta bort något först.", status = HttpStatusCode.InsufficientStorage)
-        val note = JsonObject(mapOf("text" to JsonPrimitive(text), "time" to JsonPrimitive(System.currentTimeMillis())))
-        val saved = withContext(Dispatchers.IO) { store.put(NOTES, null, note) }
+        val saved = withContext(Dispatchers.IO) { store.addNote(text) }
+            ?: return@post call.respondText("Tavlan är full. Ta bort något först.", status = HttpStatusCode.InsufficientStorage)
         env.log.add(call.client, "satte upp en lapp")
         call.respondJson(saved.toString())
     }

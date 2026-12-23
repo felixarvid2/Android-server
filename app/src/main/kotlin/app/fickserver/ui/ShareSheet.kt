@@ -76,11 +76,14 @@ internal fun ShareContent(incoming: Incoming, copying: ServerType?, onPick: (Ser
     }
     SheetTitle("Dela $what")
     Text(
-        "En kopia läggs i mappen och servern startas. Sedan är det bara att skanna QR-koden på den andra enheten.",
+        (if (incoming.text != null) "Servern startas med texten på plats. Sedan" else "En kopia läggs i mappen och servern startas. Sedan") +
+            " är det bara att skanna QR-koden på den andra enheten.",
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        val targets = if (incoming.pictures) listOf(ServerType.MEDIA, ServerType.FILES) else listOf(ServerType.FILES)
+        val targets = listOfNotNull(
+            ServerType.NOTES.takeIf { incoming.text != null }, ServerType.MEDIA.takeIf { incoming.pictures }, ServerType.FILES,
+        )
         targets.forEach { type ->
             Surface({ onPick(type) }, Modifier.fillMaxWidth(), enabled = copying == null || copying == type, shape = cardShape, color = MaterialTheme.colorScheme.surfaceVariant) {
                 Row(Modifier.heightIn(min = 84.dp).padding(16.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
@@ -88,7 +91,13 @@ internal fun ShareContent(incoming: Incoming, copying: ServerType?, onPick: (Ser
                     Column(Modifier.weight(1f)) {
                         Text(type.info.name, style = MaterialTheme.typography.titleLarge)
                         Text(
-                            if (copying == type) "Kopierar" else if (type == ServerType.MEDIA) "Visas som ett galleri" else "Går att hämta från vilken webbläsare som helst",
+                            when {
+                                copying == type -> "Kopierar"
+                                type == ServerType.NOTES -> "Syns på tavlan, och länkar går att trycka på"
+                                type == ServerType.MEDIA -> "Visas som ett galleri"
+                                incoming.text != null -> "Blir en textfil"
+                                else -> "Går att hämta från vilken webbläsare som helst"
+                            },
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }

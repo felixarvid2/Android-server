@@ -21,6 +21,7 @@ import app.fickserver.engine.RunningServer
 import app.fickserver.engine.ServerConfig
 import app.fickserver.engine.ServerEnv
 import app.fickserver.engine.ServerType
+import app.fickserver.engine.addNote
 import app.fickserver.engine.Storage
 import app.fickserver.engine.freeName
 import app.fickserver.engine.safeFileName
@@ -320,10 +321,11 @@ class ServerManager(private val context: Context, private val settings: Settings
         }
     }
 
-    /** Sparar en text som en fil. Den får sitt namn efter de första orden. */
+    /** Sätter upp en text på anslagstavlan, eller sparar den som en fil med de första orden som namn. */
     suspend fun addText(type: ServerType, text: String): Boolean = withContext(Dispatchers.IO) {
         val title = text.trim().lineSequence().first().substringAfter("://").replace('/', ' ').take(40).trim()
         try {
+            if (type == ServerType.NOTES) return@withContext addNote(context.filesDir, text)
             val storage = storage(type)
             storage.write(storage.freeName("", (safeFileName(title) ?: "Text") + ".txt")) { it.write(text.toByteArray()) }
             true
