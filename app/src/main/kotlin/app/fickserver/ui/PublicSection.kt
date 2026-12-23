@@ -2,10 +2,9 @@ package app.fickserver.ui
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -13,9 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -28,7 +25,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -71,6 +72,7 @@ val PublicMethod.webOnly get() = this == PublicMethod.LOCALHOST_RUN || this == P
 
 /** Det som internetdelen behöver veta om en server eller ett program. */
 class PublicTarget(
+    val info: ServerInfo,
     val running: Boolean,
     val method: PublicMethod?,
     val state: PublicState,
@@ -91,19 +93,22 @@ fun PublicSection(target: PublicTarget, publish: (PublicMethod?) -> Unit, retry:
 
     Section("Nå den från internet") {
         when {
-            !target.running -> Text(
-                "Starta servern, så kan du välja hur den ska nås när du inte är hemma.", Modifier.padding(20.dp),
-                style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            !target.running -> Row(Modifier.padding(20.dp, 16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                AppIcon(R.drawable.ic_public, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "Starta först, så kan du välja hur den ska nås när du inte är hemma.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             target.method != null -> Link(target, target.method, publish, retry)
             else -> {
                 target.methods.forEach { method ->
                     val way = ways.getValue(method)
-                    ActionRow(way.name, way.summary) { asking = method.name }
+                    ActionRow(method.route.stops[1].icon, way.name, way.summary) { asking = method.name }
                     RowDivider()
                 }
                 ActionRow(
-                    "Privat med Tailscale",
+                    R.drawable.ic_shield, "Privat med Tailscale",
                     if (target.tailscale == null) "Säkrast, bara dina egna enheter kommer åt den" else "Påslaget, visa adressen",
                 ) { asking = TAILSCALE }
             }
@@ -112,31 +117,34 @@ fun PublicSection(target: PublicTarget, publish: (PublicMethod?) -> Unit, retry:
 
     val method = PublicMethod.entries.firstOrNull { it.name == asking }
     when {
-        asking == TAILSCALE -> TailscaleDialog(target) { asking = null }
+        asking == TAILSCALE -> TailscaleSheet(target) { asking = null }
         method == PublicMethod.OWN_SERVER -> OwnServerDialog({ asking = null }) { publish(method) }
-        method != null -> ConfirmDialog(target.note, ways.getValue(method), { asking = null }) { publish(method) }
+        method != null -> ConfirmSheet(target.note, method, { asking = null }) { publish(method) }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Link(target: PublicTarget, method: PublicMethod, publish: (PublicMethod?) -> Unit, retry: () -> Unit) {
     val state = target.state
     val context = LocalContext.current
     val app = context.app
-    Column(Modifier.padding(20.dp), Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.padding(20.dp, 16.dp), Arrangement.spacedBy(14.dp)) {
+        val open = state is PublicState.Open
+        if (state !is PublicState.Failed) {
+            RouteView(method.route, target.info.lit.takeIf { open }, Modifier.padding(vertical = 4.dp), rememberMotion(true, open, if (open) 3 else 40))
+        }
         when (state) {
             is PublicState.Open -> {
                 SelectionContainer { Text(state.url.removePrefix("https://"), style = MaterialTheme.typography.headlineSmall) }
                 Text(
-                    if (target.password != null) "Alla som har adressen och koden kommer in." else "Alla i hela världen som har adressen kan öppna den.",
+                    (if (target.password != null) "Alla som har adressen och koden kommer in." else "Alla i hela världen som har adressen kan öppna den.") + " " + method.route.safety,
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val background = MaterialTheme.colorScheme.surfaceVariant
                     val content = MaterialTheme.colorScheme.onSurface
-                    HeroAction(R.drawable.ic_copy, "Kopiera", background, content, rememberCopy(state.url))
-                    HeroAction(R.drawable.ic_share, "Dela", background, content) { context.shareAddress(state.url, target.password) }
+                    HeroAction(R.drawable.ic_copy, "Kopiera", Modifier.weight(1f), background, content, rememberCopy(state.url))
+                    HeroAction(R.drawable.ic_share, "Dela", Modifier.weight(1f), background, content) { context.shareAddress(state.url, target.password) }
                 }
                 if (method == PublicMethod.ROUTER) Text(
                     "Prova adressen med mobildata. Många routrar släpper inte fram den från det egna wifi-nätet.",
@@ -154,29 +162,43 @@ private fun Link(target: PublicTarget, method: PublicMethod, publish: (PublicMet
                     }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Godkänn nyckeln") }
                 } ?: Button(retry, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Försök igen") }
             }
-            else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
+            else -> {
                 val retrying = (state as? PublicState.Connecting)?.retrying == true
-                Text(if (retrying) "Får ingen kontakt. Försöker igen." else "Hämtar en adress", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (retrying) "Får ingen kontakt. Försöker igen." else "Hämtar en adress", Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
+                )
             }
         }
-        OutlinedButton({ publish(null) }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Koppla bort från internet") }
+        OutlinedButton({ publish(null) }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Koppla bort från internet", color = MaterialTheme.colorScheme.onSurface) }
     }
 }
 
 @Composable
-private fun ConfirmDialog(note: String, way: Way, onDismiss: () -> Unit, onConfirm: () -> Unit) = AlertDialog(
-    onDismissRequest = onDismiss,
-    title = { Text(way.name, style = MaterialTheme.typography.headlineSmall) },
-    text = {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(way.about, style = MaterialTheme.typography.bodyMedium)
-            Text(note, style = MaterialTheme.typography.titleSmall)
-        }
-    },
-    confirmButton = { Button({ onConfirm(); onDismiss() }) { Text("Öppna mot internet") } },
-    dismissButton = { TextButton(onDismiss) { Text("Avbryt") } },
-)
+private fun ConfirmSheet(note: String, method: PublicMethod, onDismiss: () -> Unit, onConfirm: () -> Unit) =
+    Sheet(onDismiss) { ConfirmContent(note, method, onDismiss, onConfirm) }
+
+@Composable
+internal fun ConfirmContent(note: String, method: PublicMethod, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val way = ways.getValue(method)
+    Text(way.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+    RouteView(method.route, null, Modifier.padding(vertical = 4.dp))
+    Text(way.about, style = MaterialTheme.typography.bodyMedium)
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(16.dp, 14.dp),
+        Arrangement.spacedBy(12.dp),
+    ) {
+        AppIcon(R.drawable.ic_code, Modifier.size(22.dp))
+        Text(note, style = MaterialTheme.typography.titleSmall)
+    }
+    SheetButtons("Öppna mot internet", { onConfirm(); onDismiss() }, "Avbryt", onDismiss)
+}
+
+@Composable
+private fun SheetButtons(yes: String, onYes: () -> Unit, no: String, onNo: () -> Unit) = Column {
+    Button(onYes, Modifier.fillMaxWidth().heightIn(min = 58.dp)) { Text(yes, style = MaterialTheme.typography.titleMedium) }
+    TextButton(onNo, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(no) }
+}
 
 fun accessNote(mayBeOpen: Boolean, password: String?) = when {
     password == null && mayBeOpen -> "Ingen kod används. Alla som får adressen kan öppna sidan."
@@ -214,39 +236,33 @@ private fun OwnServerDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
 }
 
 @Composable
-private fun TailscaleDialog(target: PublicTarget, onDismiss: () -> Unit) {
+private fun TailscaleSheet(target: PublicTarget, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val address = target.tailscale
     val url = target.url(address.orEmpty())
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Privat med Tailscale", style = MaterialTheme.typography.headlineSmall) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (address != null) {
-                    Text("Använd den här adressen på dina andra enheter med Tailscale, var du än är.", style = MaterialTheme.typography.bodyMedium)
-                    SelectionContainer { Text(url, style = MaterialTheme.typography.titleLarge) }
-                } else {
-                    Text(
-                        "Tailscale är en gratis VPN-app som binder ihop dina egna enheter. Ingen annan kan nå servern, och trafiken är krypterad hela vägen.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    listOf(
-                        "Installera Tailscale här och på enheten du vill ansluta från.",
-                        "Logga in med samma konto på båda och slå på anslutningen.",
-                        "Kom tillbaka hit, så visas adressen.",
-                    ).forEachIndexed { i, step -> Text("${i + 1}. $step", style = MaterialTheme.typography.bodyMedium) }
-                }
-            }
-        },
-        confirmButton = {
-            if (address != null) {
-                val copy = rememberCopy(url)
-                Button({ copy(); onDismiss() }) { Text("Kopiera adressen") }
-            } else Button({ context.openTailscale(); onDismiss() }) { Text("Hämta Tailscale") }
-        },
-        dismissButton = { TextButton(onDismiss) { Text("Stäng") } },
-    )
+    Sheet(onDismiss) {
+        Text("Privat med Tailscale", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+        RouteView(tailscaleRoute, target.info.lit.takeIf { address != null }, Modifier.padding(vertical = 4.dp), rememberMotion(address != null))
+        if (address != null) {
+            Text("Använd den här adressen på dina andra enheter med Tailscale, var du än är.", style = MaterialTheme.typography.bodyMedium)
+            SelectionContainer { Text(url, style = MaterialTheme.typography.headlineSmall) }
+            val copy = rememberCopy(url)
+            SheetButtons("Kopiera adressen", { copy(); onDismiss() }, "Stäng", onDismiss)
+        } else {
+            Text(
+                "Tailscale är en gratis VPN-app som binder ihop dina egna enheter. Ingen annan kan nå servern, och trafiken är krypterad hela vägen.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Steps(
+                listOf(
+                    "Installera Tailscale här och på enheten du vill ansluta från.",
+                    "Logga in med samma konto på båda och slå på anslutningen.",
+                    "Kom tillbaka hit, så visas adressen.",
+                ), Modifier,
+            )
+            SheetButtons("Hämta Tailscale", { context.openTailscale(); onDismiss() }, "Stäng", onDismiss)
+        }
+    }
 }
 
 private fun Context.openTailscale() {

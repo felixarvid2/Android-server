@@ -10,14 +10,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -25,8 +24,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -47,16 +48,24 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.fickserver.R
@@ -69,9 +78,9 @@ import app.fickserver.engine.ServerType
 import app.fickserver.service.PhoneAddresses
 import app.fickserver.service.PublicState
 import app.fickserver.service.ServerState
-import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.launch
 
 private enum class Dialog { CODE, PORT, PAGE }
 
@@ -93,36 +102,37 @@ fun DetailScreen(
     var dialog by rememberSaveable { mutableStateOf<Dialog?>(null) }
     val configure = { change: (ServerConfig) -> ServerConfig -> servers.configure(type, change) }
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(insets).padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Column(Modifier.widthIn(max = 640.dp), Arrangement.spacedBy(24.dp)) {
-            RoundButton(R.drawable.ic_back, "Tillbaka", onBack)
-            Hero(type.info, state is ServerState.Running, state is ServerState.Starting, (state as? ServerState.Failed)?.message, heroModifier, onToggle) {
+    Page(
+        insets, onBack,
+        lead = {
+            Hero(
+                type.info, state is ServerState.Running, state is ServerState.Starting, (state as? ServerState.Failed)?.message, heroModifier, onToggle,
+                event = activity.lines.firstOrNull(),
+            ) {
                 Connection(
                     shownAddress(type, config, addresses.local), { "${type.scheme}://$it:${config.port}" }, addresses.local, config.password,
                     if (type == ServerType.FTP || type == ServerType.WEBDAV) "mobil" else null, accessText(config.password),
                     browser = type.isWeb && type != ServerType.WEBDAV,
                 )
             }
-            if (type == ServerType.POLL) Section("Innehåll") {
-                ActionRow("Skriv frågan", config.title.ifBlank { "Fråga och svarsalternativ" }) { dialog = Dialog.PAGE }
-            }
-            if (type.usesFolder) Content(type, config, configure) { dialog = Dialog.PAGE }
-            Section("Så ansluter du") { Steps(type.info.steps) }
-            PublicSection(
-                PublicTarget(
-                    state is ServerState.Running, config.publicBy, public, config.password, addresses.tailscale,
-                    // FTP öppnar en ny port för varje fil, och det går inte genom en router eller tunnel.
-                    PublicMethod.entries.filter { type.isWeb || type != ServerType.FTP && !it.webOnly },
-                    { "${type.scheme}://$it:${config.port}" }, accessNote(type.mayBeOpen, config.password),
-                ),
-                { servers.publish(type, it) }, { servers.retryPublish(type) },
-            )
-            Options(type, config, configure) { dialog = it }
-            AnimatedVisibility(activity.lines.isNotEmpty()) { Events(activity) }
+        },
+    ) {
+        if (type == ServerType.POLL) Section("Innehåll") {
+            ActionRow(R.drawable.ic_edit, "Skriv frågan", config.title.ifBlank { "Fråga och svarsalternativ" }) { dialog = Dialog.PAGE }
         }
+        if (type.usesFolder) Content(type, config, configure) { dialog = Dialog.PAGE }
+        Section("Så ansluter du") { Steps(type.info.steps) }
+        PublicSection(
+            PublicTarget(
+                type.info, state is ServerState.Running, config.publicBy, public, config.password, addresses.tailscale,
+                // FTP öppnar en ny port för varje fil, och det går inte genom en router eller tunnel.
+                PublicMethod.entries.filter { type.isWeb || type != ServerType.FTP && !it.webOnly },
+                { "${type.scheme}://$it:${config.port}" }, accessNote(type.mayBeOpen, config.password),
+            ),
+            { servers.publish(type, it) }, { servers.retryPublish(type) },
+        )
+        Options(type, config, configure) { dialog = it }
+        AnimatedVisibility(activity.lines.isNotEmpty()) { Events(activity) }
     }
 
     when (dialog) {
@@ -159,49 +169,60 @@ fun Hero(
     modifier: Modifier,
     onToggle: () -> Unit,
     label: String = if (running) "Stoppa" else "Starta",
+    event: Any? = null,
     connection: @Composable () -> Unit,
 ) {
-    val color by animateColorAsState(if (running) info.lit else MaterialTheme.colorScheme.surfaceContainer, label = "färg")
     val content by animateColorAsState(if (running) Ink else MaterialTheme.colorScheme.onSurface, label = "text")
-    Surface(modifier.fillMaxWidth(), RoundedCornerShape(28.dp), color, content) {
-        Column(Modifier.padding(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                AppIcon(info.icon, Modifier.size(32.dp), if (running) Ink else if (isSystemInDarkTheme()) info.lit else info.deep)
-                Text(info.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
-            }
-            if (running) connection() else {
-                Text(info.about, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyLarge)
+    val haptics = LocalHapticFeedback.current
+    Surface(modifier.fillMaxWidth(), RoundedCornerShape(30.dp), Color.Transparent, content) {
+        // Färgen kommer från knappen, som sitter längst ner.
+        Column(
+            Modifier.flood(running, info.lit, MaterialTheme.colorScheme.surfaceContainer) { Offset(it.width / 2, it.height) }.animateContentSize().padding(20.dp),
+        ) {
+            val motion = rememberMotion(true, running to event, if (running) 3 else 1)
+            if (running) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    ArtView(info.art, artColors(info, true), 72.dp, time = motion)
+                    Text(info.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+                }
+                connection()
+            } else {
+                ArtView(info.art, artColors(info, false), 120.dp, time = motion)
+                Text(info.name, Modifier.padding(top = 14.dp).semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+                Text(info.about, Modifier.padding(top = 6.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
             }
             if (problem != null) {
                 Text(problem, Modifier.padding(top = 12.dp), MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
             }
             Button(
-                onToggle, Modifier.fillMaxWidth().padding(top = 20.dp).heightIn(min = 60.dp), shape = RoundedCornerShape(30.dp),
+                {
+                    haptics.performHapticFeedback(if (running) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+                    onToggle()
+                },
+                Modifier.fillMaxWidth().padding(top = 20.dp).heightIn(min = 62.dp), shape = CircleShape,
                 colors = if (running) ButtonDefaults.buttonColors(Ink, Color.White) else ButtonDefaults.buttonColors(),
             ) {
-                if (busy) {
-                    CircularProgressIndicator(Modifier.size(22.dp), MaterialTheme.colorScheme.onPrimary, 2.5.dp)
-                    if (label != "Starta") Text(label, Modifier.padding(start = 10.dp), style = MaterialTheme.typography.titleMedium)
-                } else {
-                    AppIcon(R.drawable.ic_power, tint = if (running) Color.White else MaterialTheme.colorScheme.onPrimary)
-                    Text(label, Modifier.padding(start = 10.dp), style = MaterialTheme.typography.titleMedium)
-                }
+                val tint = if (running) Color.White else MaterialTheme.colorScheme.onPrimary
+                if (busy) CircularProgressIndicator(Modifier.size(22.dp), tint, 2.5.dp) else AppIcon(R.drawable.ic_power, tint = tint)
+                Text(if (busy && label == "Starta") "Startar" else label, Modifier.padding(start = 10.dp), style = MaterialTheme.typography.titleMedium)
             }
         }
     }
 }
 
 /** Adressen, koden och QR-koden för något som är igång. [browser] är sant om det går att öppna i en webbläsare. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Connection(shown: String, url: (host: String) -> String, address: String?, password: String?, user: String?, access: String, browser: Boolean) {
     val context = LocalContext.current
     // QR-koden innehåller koden, så den som skannar slipper skriva in den.
     val login = codeLink(password)
 
-    SelectionContainer(Modifier.padding(top = 14.dp)) {
-        Column {
-            Text(shown, style = MaterialTheme.typography.headlineLarge)
+    SelectionContainer(Modifier.padding(top = 16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                shown, style = MaterialTheme.typography.headlineLarge, maxLines = 1,
+                autoSize = TextAutoSize.StepBased(18.sp, MaterialTheme.typography.headlineLarge.fontSize),
+            )
             if (user != null) Text("Användarnamn $user", style = MaterialTheme.typography.titleMedium)
             Text(access, style = MaterialTheme.typography.titleMedium)
         }
@@ -209,20 +230,23 @@ fun Connection(shown: String, url: (host: String) -> String, address: String?, p
     if (address == null) {
         return Text("Anslut telefonen till wifi för att få en adress.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
     }
-    FlowRow(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
-        HeroAction(R.drawable.ic_copy, "Kopiera", onClick = rememberCopy(url(address)))
-        HeroAction(R.drawable.ic_share, "Dela") { context.shareAddress(url(address), password) }
-        if (browser) HeroAction(R.drawable.ic_open, "Öppna") {
+    Row(Modifier.padding(top = 16.dp), Arrangement.spacedBy(8.dp)) {
+        HeroAction(R.drawable.ic_copy, "Kopiera", Modifier.weight(1f), onClick = rememberCopy(url(address)))
+        HeroAction(R.drawable.ic_share, "Dela", Modifier.weight(1f)) { context.shareAddress(url(address), password) }
+        if (browser) HeroAction(R.drawable.ic_open, "Öppna", Modifier.weight(1f)) {
             val open = Intent(Intent.ACTION_VIEW, (url("127.0.0.1") + login).toUri())
             runCatching { context.startActivity(open) }
                 .onFailure { Toast.makeText(context, "Ingen webbläsare hittades", Toast.LENGTH_SHORT).show() }
         }
     }
-    if (browser) {
-        QrCode(url(address) + login, Modifier.padding(top = 20.dp).widthIn(max = 260.dp).fillMaxWidth())
+    if (browser) Column(
+        Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Color.White).padding(24.dp, 26.dp, 24.dp, 18.dp),
+        Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally,
+    ) {
+        QrCode(url(address) + login, Modifier.widthIn(max = 220.dp).fillMaxWidth())
         Text(
             if (password == null) "Skanna med kameran på den andra telefonen." else "Skanna med kameran på den andra telefonen. Koden följer med.",
-            Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyMedium, color = Ink, textAlign = TextAlign.Center,
         )
     }
 }
@@ -246,13 +270,14 @@ fun Context.shareAddress(url: String, password: String?) {
 fun HeroAction(
     icon: Int,
     label: String,
-    background: Color = Color.White.copy(alpha = 0.45f),
+    modifier: Modifier = Modifier,
+    background: Color = Color.White.copy(alpha = 0.5f),
     content: Color = Ink,
     onClick: () -> Unit,
-) = Surface(onClick, shape = RoundedCornerShape(24.dp), color = background, contentColor = content) {
-    Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-        AppIcon(icon, Modifier.size(20.dp), content)
-        Text(label, style = MaterialTheme.typography.labelLarge)
+) = Surface(onClick, modifier, shape = RoundedCornerShape(18.dp), color = background, contentColor = content) {
+    Column(Modifier.padding(vertical = 11.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
+        AppIcon(icon, Modifier.size(22.dp), content)
+        Text(label, style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -279,21 +304,21 @@ private fun Content(type: ServerType, config: ServerConfig, configure: ((ServerC
     }
     Section("Innehåll") {
         if (type == ServerType.WEBSITE) {
-            ActionRow("Skriv din sida", config.title.ifBlank { "Rubrik och text, ingen kod behövs" }, onEditPage)
+            ActionRow(R.drawable.ic_edit, "Skriv din sida", config.title.ifBlank { "Rubrik och text, ingen kod behövs" }, onClick = onEditPage)
             RowDivider()
         }
-        ActionRow("Lägg till filer", "Kopierar filer till mappen som delas") {
+        ActionRow(R.drawable.ic_add_file, "Lägg till filer", "Kopierar filer till mappen som delas") {
             pickFiles.launch(arrayOf("*/*"))
         }
         RowDivider()
-        ActionRow("Mapp som delas", folderName(config.folder)) {
+        ActionRow(R.drawable.ic_folder, "Mapp som delas", folderName(config.folder)) {
             // Föreslå kamerans mapp för bilder, annars senaste platsen.
             val dcim = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:DCIM")
             pickFolder.launch(config.folder?.toUri() ?: dcim.takeIf { type == ServerType.MEDIA })
         }
         if (config.folder != null) {
             RowDivider()
-            ActionRow("Använd appens egen mapp igen", "Mappen du valt lämnas orörd") { configure { it.copy(folder = null) } }
+            ActionRow(R.drawable.ic_undo, "Använd appens egen mapp igen", "Mappen du valt lämnas orörd") { configure { it.copy(folder = null) } }
         }
     }
 }
@@ -305,11 +330,36 @@ private fun folderName(folder: String?): String {
 }
 
 @Composable
-fun Steps(steps: List<String>) = Column(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) {
+private fun CodeBox(command: String) = Row(
+    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(start = 14.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    SelectionContainer(Modifier.weight(1f).padding(vertical = 12.dp)) {
+        Text(command, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+    }
+    RoundButton(R.drawable.ic_copy, "Kopiera kommandot", rememberCopy(command), background = Color.Transparent)
+}
+
+/** Numrerade steg. Det som står efter en radbrytning är ett kommando. */
+@Composable
+fun Steps(steps: List<String>, modifier: Modifier = Modifier.padding(20.dp, 16.dp)) = Column(modifier) {
+    val track = MaterialTheme.colorScheme.outlineVariant
     steps.forEachIndexed { i, step ->
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("${i + 1}", Modifier.width(16.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(step, style = MaterialTheme.typography.bodyLarge)
+        val last = i == steps.lastIndex
+        Row(
+            Modifier.drawBehind {
+                // Linjen som binder ihop stegen.
+                if (!last) drawLine(track, Offset(14.dp.toPx(), 14.dp.toPx()), Offset(14.dp.toPx(), size.height + 14.dp.toPx()), 2.dp.toPx())
+            }.padding(bottom = if (last) 0.dp else 18.dp),
+            Arrangement.spacedBy(16.dp),
+        ) {
+            Box(Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), Alignment.Center) {
+                Text("${i + 1}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimary)
+            }
+            Column(Modifier.padding(top = 2.dp), Arrangement.spacedBy(8.dp)) {
+                Text(step.substringBefore('\n'), style = MaterialTheme.typography.bodyLarge)
+                if ('\n' in step) CodeBox(step.substringAfter('\n'))
+            }
         }
     }
 }
@@ -323,7 +373,7 @@ private fun Options(
 ) = Section("Inställningar") {
     val locked = config.publicBy != null && !type.mayBeOpen
     SwitchRow(
-        "Kräv kod",
+        R.drawable.ic_lock, "Kräv kod",
         when {
             locked -> "Behövs så länge servern nås från internet"
             config.password == null -> "Alla på nätverket släpps in"
@@ -334,30 +384,30 @@ private fun Options(
     ) { on -> configure { it.copy(password = if (on) (if (config.publicBy == null) Settings.newCode() else Settings.newStrongCode()) else null) } }
     if (config.password != null) {
         RowDivider()
-        ActionRow("Kod", spaced(config.password)) { show(Dialog.CODE) }
+        ActionRow(R.drawable.ic_code, "Kod", spaced(config.password)) { show(Dialog.CODE) }
     }
     if (type.canReceiveFiles) {
         RowDivider()
-        SwitchRow("Tillåt uppladdning", "Andra kan skicka filer till telefonen", config.allowUpload) { on -> configure { it.copy(allowUpload = on) } }
+        SwitchRow(R.drawable.ic_upload, "Tillåt uppladdning", "Andra kan skicka filer till telefonen", config.allowUpload) { on -> configure { it.copy(allowUpload = on) } }
         RowDivider()
         SwitchRow(
-            "Tillåt borttagning",
+            R.drawable.ic_trash, "Tillåt borttagning",
             if (type != ServerType.FILES) "Andra kan ta bort, byta namn på och ersätta filer" else "Andra kan ta bort filer för gott",
             config.allowDelete,
         ) { on -> configure { it.copy(allowDelete = on) } }
     }
     if (type == ServerType.CAMERA) {
         RowDivider()
-        SwitchRow("Använd frontkameran", "Kameran på skärmens sida", config.frontCamera) { on -> configure { it.copy(frontCamera = on) } }
+        SwitchRow(R.drawable.ic_flip, "Använd frontkameran", "Kameran på skärmens sida", config.frontCamera) { on -> configure { it.copy(frontCamera = on) } }
         RowDivider()
-        SwitchRow("Högre bildkvalitet", "Kräver bra wifi och drar mer batteri", config.highQuality) { on -> configure { it.copy(highQuality = on) } }
+        SwitchRow(R.drawable.ic_quality, "Högre bildkvalitet", "Kräver bra wifi och drar mer batteri", config.highQuality) { on -> configure { it.copy(highQuality = on) } }
     }
     if (!type.needsScreen) {
         RowDivider()
-        SwitchRow("Starta med telefonen", "Servern startar själv efter en omstart", config.autoStart) { on -> configure { it.copy(autoStart = on) } }
+        SwitchRow(R.drawable.ic_restart, "Starta med telefonen", "Servern startar själv efter en omstart", config.autoStart) { on -> configure { it.copy(autoStart = on) } }
     }
     RowDivider()
-    ActionRow("Port", "${config.port}. Ändra bara om numret redan används.") { show(Dialog.PORT) }
+    ActionRow(R.drawable.ic_port, "Port", "${config.port}. Ändra bara om numret redan används.") { show(Dialog.PORT) }
 }
 
 @Composable

@@ -47,6 +47,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    testOptions.unitTests.isIncludeAndroidResources = true
     packaging {
         // proot är ett program och måste ligga som en egen fil på telefonen för att gå att starta.
         jniLibs.useLegacyPackaging = true
@@ -77,6 +78,10 @@ dependencies {
     runtimeOnly(libs.slf4j.nop)
 
     testImplementation(libs.junit)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test)
+    testImplementation(libs.robolectric)
+    debugImplementation(libs.compose.ui.test.manifest)
     testImplementation(libs.commons.net)
     testImplementation(libs.sshd)
     testImplementation(libs.paho)
