@@ -58,6 +58,25 @@ class NavigationTest {
         compose.onNodeWithContentDescription("Starta Fildelning").assertExists()
     }
 
+    @Test fun startarIgenDetSomTelefonenStangde() {
+        compose.mainClock.autoAdvance = false
+        val app = compose.activity.app
+        app.settings.askedForNotifications = true
+        app.settings.active = setOf(ServerType.CHAT)
+        compose.mainClock.advanceTimeBy(3000)
+        compose.onNodeWithText("Telefonen stängde appen").assertExists()
+        assertEquals("Sägs bara en gång", emptySet<ServerType>(), app.settings.active)
+        assertEquals(emptySet<ServerType>(), app.servers.active)
+        compose.onNodeWithText("Starta igen").performClick()
+        compose.mainClock.advanceTimeBy(3000)
+        assertEquals(setOf(ServerType.CHAT), app.servers.active)
+        compose.onNodeWithText("Telefonen stängde appen").assertDoesNotExist()
+        app.servers.stop(ServerType.CHAT)
+        // Den som själv stänger av ska inte få frågan.
+        compose.mainClock.advanceTimeBy(5000)
+        compose.onNodeWithText("Telefonen stängde appen").assertDoesNotExist()
+    }
+
     @Test fun bytKod() {
         compose.onNodeWithText("Fildelning").performClick()
         compose.onNodeWithText("Kod").performScrollTo().performClick()
