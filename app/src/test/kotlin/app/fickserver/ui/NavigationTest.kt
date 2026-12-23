@@ -105,4 +105,13 @@ class NavigationTest {
         compose.onNodeWithText("Efter 1 timme").assertExists()
         assertEquals(60, compose.activity.app.settings.config(ServerType.FILES).stopAfter)
     }
+
+    /** Notisen öppnar servern den handlar om, även när appen redan visar något annat. */
+    @Test fun notisenOppnarRattServer() {
+        compose.onNodeWithText("Hjälp").assertDoesNotExist()
+        compose.activityRule.scenario.onActivity { it.app.show.value = ServerType.NOTES.id }
+        compose.waitForIdle()
+        compose.onNodeWithText("Så ansluter du").assertExists()
+        assertEquals(null, compose.activity.app.show.value)
+    }
 }

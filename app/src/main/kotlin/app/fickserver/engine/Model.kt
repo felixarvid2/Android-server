@@ -63,6 +63,8 @@ data class ServerConfig(
     val motion: Boolean = false,
     /** Så många minuter efter starten stängs servern av, eller null om den ska vara igång tills någon stoppar den. */
     val stopAfter: Int? = null,
+    /** Visar en notis när någon ansluter eller gör något. */
+    val notify: Boolean = false,
     val autoStart: Boolean = false,
     /** Hur servern nås från internet just nu, eller null om den bara finns på det egna nätverket. */
     val publicBy: PublicMethod? = null,
@@ -89,7 +91,7 @@ class ActivityLog {
     }
 
     /** Något som servern själv vill berätta. Räknas inte som en besökare. */
-    fun note(text: String) = state.update { it.copy(lines = (listOf(LogLine(System.currentTimeMillis(), "Servern", text)) + it.lines).take(40)) }
+    fun note(text: String, by: String = "Servern") = state.update { it.copy(lines = (listOf(LogLine(System.currentTimeMillis(), by, text)) + it.lines).take(40)) }
 
     private companion object {
         /** Via en internetlänk går det att hitta på hur många avsändare som helst. */
@@ -130,7 +132,7 @@ interface RunningServer {
 class PortInUseException(val port: Int) : Exception("Port $port används redan")
 
 fun startServer(env: ServerEnv): RunningServer = when (env.type) {
-    ServerType.FILES -> startHttp(env) { filesRoutes(env) }
+    ServerType.FILES -> startHttp(env, isOpen = ::isSharedLink) { filesRoutes(env) }
     ServerType.WEBSITE -> startHttp(env) { websiteRoutes(env) }
     ServerType.MEDIA -> startHttp(env, isOpen = { isTv(env, it) }) {
         mediaRoutes(env)
@@ -157,7 +159,7 @@ private fun RunningServer.withBeacon(env: ServerEnv): RunningServer {
     try {
         beacon.start()
     } catch (_: IOException) {
-        env.log.add("Fickserver", "kunde inte visa sig för tv-apparater")
+        env.log.note("kunde inte visa sig för tv-apparater")
         return this
     }
     return object : RunningServer {

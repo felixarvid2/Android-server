@@ -149,6 +149,8 @@ inline fun Storage.writeNew(folder: String, name: String, block: (OutputStream) 
     }
 }
 
+class ExistsException : IOException("Filen finns redan")
+
 /**
  * Skriver en fil så att den gamla finns kvar, orörd, om något går fel på vägen. [mayReplace] avgör om det som
  * ligger på platsen när allt har kommit fram får ersättas.
@@ -158,7 +160,7 @@ inline fun Storage.write(path: String, mayReplace: (Entry) -> Boolean = { true }
     try {
         create(partial).use(block)
         synchronized(naming) {
-            stat(path)?.let { if (!mayReplace(it)) throw IOException("Filen finns redan") }
+            stat(path)?.let { if (!mayReplace(it)) throw ExistsException() }
             finish(partial, path)
         }
     } catch (e: UnfinishedException) {

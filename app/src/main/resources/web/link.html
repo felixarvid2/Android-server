@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{title}}</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/_fickserver/style.css">
+<style>
+body { min-height: 100vh; display: grid; place-items: center; background: var(--lit); color: var(--on-lit); }
+main { width: 100%; max-width: 560px; }
+.art { width: 132px; margin: 0 0 12px -10px; }
+h1 { font-size: clamp(1.6rem, 7vw, 2.4rem); overflow-wrap: anywhere; }
+main > p { margin: 8px 0 24px; font-size: 1.1rem; }
+#show { margin: 0 0 20px; }
+#show > * { display: block; width: 100%; max-height: 60vh; object-fit: contain; border-radius: 22px; }
+#show > :not(audio) { background: #12201c; }
+.button { width: 100%; min-height: 60px; border-radius: 30px; font-size: 1.1rem; background: #12201c; color: #fff; }
+.button[href="?ladda=1"]:empty { display: none; }
+</style>
+</head>
+<body data-server="filer" data-kind="{{kind}}" data-href="{{href}}">
+<main>
+  <div class="art" aria-hidden="true"></div>
+  <h1>{{title}}</h1>
+  <p>{{info}}</p>
+  <div id="show" hidden></div>
+  <a class="button" href="?ladda=1">{{button}}</a>
+</main>
+<script>
+const { kind, href } = document.body.dataset;
+const tag = { image: "img", video: "video", audio: "audio" }[kind];
+if (tag) {
+  const media = document.createElement(tag);
+  const box = document.getElementById("show");
+  // Går den inte att visa i webbläsaren räcker knappen.
+  media.onload = media.onloadedmetadata = () => { box.hidden = false; document.querySelector(".art").hidden = true; };
+  if (tag !== "img") { media.controls = true; media.preload = "metadata"; } else media.alt = "";
+  media.src = href + "?visa=1";
+  box.append(media);
+}
+</script>
+</body>
+</html>

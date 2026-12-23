@@ -20,11 +20,13 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
+import io.ktor.utils.io.readBuffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.io.readByteArray
 import kotlinx.serialization.Serializable
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -56,21 +58,21 @@ private class Item(
 private fun itemOf(entry: Entry, folder: String? = null) = Item(entry.name, entry.isDir, entry.size, entry.modified, kindOf(entry), folder)
 private val folderOrder = compareByDescending<Entry> { it.isDir }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
 
-private fun kindOf(entry: Entry) = if (entry.isDir) "folder" else when (contentTypeOf(entry.name).contentType) {
+internal fun kindOf(entry: Entry) = if (entry.isDir) "folder" else when (contentTypeOf(entry.name).contentType) {
     "image" -> "image"
     "video" -> "video"
     "audio" -> "audio"
     else -> "file"
 }
 
-private val ServerEnv.files get() = checkNotNull(storage) { "Servern saknar mapp" }
+internal val ServerEnv.files get() = checkNotNull(storage) { "Servern saknar mapp" }
 
-private fun ApplicationCall.queryPath() = cleanPath(request.queryParameters["path"].orEmpty())
-private fun ApplicationCall.urlPath() = cleanPath(parameters.getAll("path").orEmpty().joinToString("/"))
+internal fun ApplicationCall.queryPath() = cleanPath(request.queryParameters["path"].orEmpty())
+internal fun ApplicationCall.urlPath() = cleanPath(parameters.getAll("path").orEmpty().joinToString("/"))
 
-private suspend fun ApplicationCall.notFound() = respondText("Filen finns inte", status = HttpStatusCode.NotFound)
+internal suspend fun ApplicationCall.notFound() = respondText("Filen finns inte", status = HttpStatusCode.NotFound)
 
-private suspend fun ApplicationCall.refuse(text: String) = respondText(text, status = HttpStatusCode.Forbidden)
+internal suspend fun ApplicationCall.refuse(text: String) = respondText(text, status = HttpStatusCode.Forbidden)
 
 private fun Route.listing(env: ServerEnv, include: (Entry) -> Boolean) = get("/api/list") {
     val path = call.queryPath()
@@ -126,19 +128,23 @@ private fun Route.fileDownload(env: ServerEnv, include: (Entry) -> Boolean = { t
     val path = call.urlPath()
     val entry = withContext(Dispatchers.IO) { env.files.stat(path) }
     if (entry == null || entry.isDir || !include(entry)) return@get call.notFound()
-    // HTML och SVG från besökare får aldrig köras på vår adress, så bara ofarliga typer visas direkt.
-    val type = contentTypeOf(entry.name)
-    val viewable = type.contentType in setOf("image", "video", "audio") && type.contentSubtype != "svg+xml" ||
-        type.match(ContentType.Application.Pdf) || type.match(ContentType.Text.Plain)
-    val download = !viewable || call.request.queryParameters["ladda"] != null
+    val download = !isViewable(entry.name) || call.request.queryParameters["ladda"] != null
     val firstPart = call.request.headers[HttpHeaders.Range]?.startsWith("bytes=0-") ?: true
     if (firstPart) env.log.add(call.client, if (download) "hämtade ${entry.name}" else "öppnade ${entry.name}")
     call.respondFile(env.files, path, entry, download)
 }
 
+/** HTML och SVG från besökare får aldrig köras på vår adress, så bara ofarliga typer visas direkt. */
+internal fun isViewable(name: String): Boolean {
+    val type = contentTypeOf(name)
+    return type.contentType in setOf("image", "video", "audio") && type.contentSubtype != "svg+xml" ||
+        type.match(ContentType.Application.Pdf) || type.match(ContentType.Text.Plain)
+}
+
 /** Androids egna appar slutar fungera när lagringen är helt full. */
 private const val KEEP_FREE = 100_000_000L
-private const val HIDDEN = "Här kan du bara lämna in filer"
+private const val MAX_TEXT = 1024 * 1024L
+internal const val HIDDEN = "Här kan du bara lämna in filer"
 private const val UPLOAD_OFF = "Uppladdning är avstängd"
 private const val DELETE_OFF = "Ändringar är avstängda"
 
@@ -150,6 +156,29 @@ internal fun Route.filesRoutes(env: ServerEnv) {
     search(env) { true }
     fileDownload(env)
     thumbnails(env)
+    sharedLinkRoutes(env)
+
+    // Sparar en textfil som har ändrats på sidan. "modified" är tiden filen hade när den öppnades.
+    put("/api/text") {
+        if (call.rejectForeign()) return@put
+        if (!env.config.allowUpload || !env.config.allowDelete || env.config.onlyReceive) return@put call.refuse(DELETE_OFF)
+        val path = call.queryPath()
+        val opened = call.request.queryParameters["modified"]?.toLongOrNull()
+        val bytes = call.receiveChannel().readBuffer(MAX_TEXT + 1).readByteArray()
+        if (bytes.size > MAX_TEXT) return@put call.respondText("Texten är för lång", status = HttpStatusCode.PayloadTooLarge)
+        val saved = try {
+            withContext(Dispatchers.IO) {
+                if (storage.stat(path)?.isDir != false) return@withContext null
+                storage.write(path, { it.modified == opened }) { it.write(bytes) }
+                storage.stat(path)
+            }
+        } catch (_: ExistsException) {
+            return@put call.respondText("Någon annan har ändrat filen under tiden. Kopiera din text och öppna filen igen.", status = HttpStatusCode.Conflict)
+        }
+        if (saved == null) return@put call.notFound()
+        env.log.add(call.client, "ändrade ${saved.name}")
+        call.respondJson("""{"modified":${saved.modified},"size":${saved.size}}""")
+    }
 
     get("/zip") {
         if (env.config.onlyReceive) return@get call.refuse(HIDDEN)
@@ -378,7 +407,7 @@ private val packedFiles = setOf(
     "zip", "7z", "rar", "gz", "xz", "bz2", "zst", "apk", "jar", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "woff2",
 )
 
-private fun zipTo(output: OutputStream, storage: Storage, path: String, chosen: Set<String>?) {
+internal fun zipTo(output: OutputStream, storage: Storage, path: String, chosen: Set<String>?) {
     val missing = ArrayList<String>()
     // Stängs bara när allt har gått bra. Annars skulle en avbruten zip-fil få ett giltigt slut och se hel ut.
     val zip = ZipOutputStream(output.buffered(64 * 1024))

@@ -1069,4 +1069,79 @@ class ServersTest {
         repeat(100) { guard.failed(guardKey("fe80:0:0:0:0:0:1:$it")) }
         assertTrue(guard.blocked(guardKey("fe80:0:0:0:0:0:0:2")))
     }
+
+    // --- delningslänkar och textfiler ---
+
+    @Test fun lankGerBaraDetSomDelades() {
+        val root = start(ServerType.FILES) { it.copy(password = "123456") }
+        File(root, "Resor").mkdir()
+        File(root, "Resor/å & b.txt").writeText("hej"); File(root, "Resor/annan.txt").writeText("hemligt"); File(root, "topp.txt").writeText("hemligt")
+        val code = arrayOf("Authorization", "Bearer 123456", APP_HEADER, "1")
+        fun link(path: String, hours: Int = 1) = request("POST", "/api/link?path=${java.net.URLEncoder.encode(path, "UTF-8")}&hours=$hours", null, *code)
+        assertEquals(401, request("POST", "/api/link?path=topp.txt&hours=1", null, APP_HEADER, "1").statusCode())
+        val file = link("Resor/å & b.txt").body()
+        val page = request("GET", file)
+        assertEquals(200, page.statusCode())
+        assertTrue("å &amp; b.txt" in page.body() && "3 byte" in page.body())
+        assertEquals("hej", request("GET", "$file?ladda=1").body())
+        val token = file.split('/')[2]
+        for (other in listOf("/lank/$token/topp.txt", "/lank/$token/Resor", "/lank/$token/Resor/annan.txt", "/lank/$token/", "/lank/x/topp.txt", "/lank/99999999-abc/topp.txt")) {
+            val answer = request("GET", "$other?ladda=1")
+            assertTrue(other, answer.statusCode() in setOf(401, 404) && "hemligt" !in answer.body())
+        }
+        assertEquals(400, request("GET", "/lank/$token/Resor/../topp.txt?ladda=1").statusCode())
+        assertEquals("Länken öppnar inget annat", 401, request("GET", "/api/list?path=").statusCode())
+        assertEquals(401, request("DELETE", file).statusCode())
+
+        val names = ArrayList<String>()
+        val folder = http.send(HttpRequest.newBuilder(URI("http://127.0.0.1:$port${link("Resor").body()}?ladda=1")).build(), HttpResponse.BodyHandlers.ofInputStream())
+        ZipInputStream(folder.body()).use { zip -> while (true) names += (zip.nextEntry ?: break).name }
+        assertEquals(setOf("annan.txt", "å & b.txt"), names.toSet())
+        assertEquals(404, link("finns-inte").statusCode())
+        assertEquals(400, link("topp.txt", 100_000).statusCode())
+        stop()
+        // Byts koden slutar länken att gälla.
+        start(ServerType.FILES) { it.copy(password = "654321") }
+        assertEquals(404, request("GET", "$file?ladda=1").statusCode())
+    }
+
+    @Test fun lankGarUt() {
+        var now = 1_000_000_000L
+        val links = SharedLinks(ServerEnv(ServerType.FILES, ServerConfig(1, password = "x"), log, "s")) { now }
+        val token = links.create("a/b", 1).split('/')[2]
+        assertTrue(links.isValid(token, "a/b"))
+        val until = token.substringBefore('-').toLong()
+        assertFalse("Tiden går inte att ändra", links.isValid("${until + 1}-${token.substringAfter('-')}", "a/b"))
+        now += 61 * 60_000
+        assertFalse(links.isValid(token, "a/b"))
+    }
+
+    @Test fun textfilerKanAndrasUtanAttSkrivaOverAndra() {
+        val root = start(ServerType.FILES) { it.copy(allowDelete = true) }
+        val file = File(root, "lista.txt").apply { writeText("ett") }
+        fun save(text: String, modified: Long, path: String = "lista.txt") = request("PUT", "/api/text?path=$path&modified=$modified", text, APP_HEADER, "1")
+        val opened = file.lastModified()
+        assertEquals(200, save("två", opened).statusCode())
+        assertEquals("två", file.readText())
+        file.setLastModified(opened + 5_000)
+        assertEquals(409, save("tre", opened).statusCode())
+        assertEquals("två", file.readText())
+        assertEquals(404, save("x", 0, "finns-inte.txt").statusCode())
+        assertEquals(413, save("x".repeat(1_100_000), file.lastModified()).statusCode())
+        assertEquals(403, request("PUT", "/api/text?path=lista.txt&modified=1", "x").statusCode())
+        stop()
+        start(ServerType.FILES)
+        assertEquals(403, save("tre", file.lastModified()).statusCode())
+    }
+
+    @Test fun notiserBerattarBaraDetSomArNytt() {
+        val log = ActivityLog()
+        fun news(change: () -> Unit): String? { val before = log.activity.value; change(); return app.fickserver.service.newsIn(before, log.activity.value) }
+        assertEquals("Ny besökare: 192.168.1.5", news { log.seen("192.168.1.5") })
+        assertNull(news { log.seen("192.168.1.5") })
+        assertEquals("192.168.1.5 laddade upp cv.pdf", news { log.add("192.168.1.5", "laddade upp cv.pdf") })
+        assertNull("Telefonens egna besök", news { log.add("127.0.0.1", "öppnade a.txt") })
+        assertEquals("Internet 203.0.113.1 öppnade a.txt", news { log.add("Internet 203.0.113.1", "öppnade a.txt") })
+        assertEquals("Servern stängdes av", news { log.note("stängdes av") })
+    }
 }

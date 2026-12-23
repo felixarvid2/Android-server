@@ -1,5 +1,7 @@
 package app.fickserver.ui
 
+import androidx.core.app.NotificationManagerCompat
+import android.provider.Settings as AndroidSettings
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -497,6 +499,15 @@ private fun Options(
     if (!type.needsScreen) {
         RowDivider()
         SwitchRow(R.drawable.ic_restart, "Starta med telefonen", "Servern startar själv efter en omstart", config.autoStart) { on -> configure { it.copy(autoStart = on) } }
+    }
+    RowDivider()
+    val context = LocalContext.current
+    SwitchRow(R.drawable.ic_bell, "Säg till när något händer", "En notis när någon ansluter eller gör något", config.notify) { on ->
+        configure { it.copy(notify = on) }
+        // Har användaren sagt nej till notiser går det bara att ändra i telefonens inställningar.
+        if (on && !NotificationManagerCompat.from(context).areNotificationsEnabled()) runCatching {
+            context.startActivity(Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName))
+        }
     }
     RowDivider()
     ActionRow(

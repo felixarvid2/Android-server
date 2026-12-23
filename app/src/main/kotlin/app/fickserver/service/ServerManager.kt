@@ -131,7 +131,7 @@ class ServerManager(private val context: Context, private val settings: Settings
         timers[type] = scope.launch {
             delay(end - now)
             if (!states.value.getValue(type).active) return@launch
-            log(type).add("Fickserver", "stängde av servern när tiden var ute")
+            log(type).note("stängdes av när tiden var ute")
             stop(type)
         }
     }
@@ -157,7 +157,7 @@ class ServerManager(private val context: Context, private val settings: Settings
         settings.update(type, change)
         if (!states.value.getValue(type).active) return
         if (settings.config(type).stopAfter != before.stopAfter) setTimer(type)
-        val sameServer = settings.config(type).copy(autoStart = before.autoStart, publicBy = before.publicBy, stopAfter = before.stopAfter) == before
+        val sameServer = settings.config(type).copy(autoStart = before.autoStart, publicBy = before.publicBy, stopAfter = before.stopAfter, notify = before.notify) == before
         sync(type, restart = !sameServer)
     }
 
@@ -202,7 +202,7 @@ class ServerManager(private val context: Context, private val settings: Settings
                 // En gång kan vara en tillfällighet, till exempel att telefonen är mycket upptagen.
                 if (silent.merge(type, 1, Int::plus)!! < 2) continue
                 silent.remove(type)
-                log(type).add("Fickserver", "startade om servern för att den slutat svara")
+                log(type).note("startades om för att den slutat svara")
                 sync(type, restart = true)
             }
         }
@@ -268,7 +268,7 @@ class ServerManager(private val context: Context, private val settings: Settings
     }
 
     private fun saveMotion(picture: ByteArray) {
-        log(ServerType.CAMERA).add("Kameran", "såg en rörelse")
+        log(ServerType.CAMERA).note("såg en rörelse", by = "Kameran")
         try {
             motionLog.add(picture)
         } catch (e: IOException) {

@@ -24,10 +24,14 @@ Flera kan vara igång samtidigt. Det som kan visa något privat har en kod från
 ### Några saker som går att göra
 
 - **Skicka stora filer utan att börja om.** Bryts nätet fortsätter uppladdningen i webbläsaren där den slutade. Hela mappar går att dra till fönstret.
+- **Skicka en enda fil.** *Dela med en länk* på filsidan ger en adress som fungerar utan kod i en timme, en dag eller en vecka. Byts koden slutar länken att gälla.
+- **Rätta en text på plats.** Med *Tillåt ändringar* går textfiler att ändra direkt i webbläsaren.
 - **Samla in filer.** Med *Bara inlämning* kan andra lämna filer men inte se vad som finns.
 - **Visa bilder på tv:n.** Slå på *Visa på tv*, så hittar tv-apparater med DLNA telefonen själva.
 - **Vakta ett rum.** Kamerans rörelsevakt sparar en bild när något rör sig.
-- **Dela från andra appar.** Välj Fickserver i Androids delningsruta, så startar servern med filen.
+- **Få veta när något händer.** *Säg till när något händer* ger en notis när någon ansluter, lämnar en fil eller rör sig framför kameran.
+- **Dela från andra appar.** Välj Fickserver i Androids delningsruta, så startar servern med filen. En text eller länk kan också hamna på Anslagstavlan.
+- **Lägg upp en hel webbplats.** Ladda upp den som en zip-fil.
 - **Stäng av i tid.** Varje server kan stänga av sig själv efter en stund, och en snabbknapp i telefonens panel startar och stoppar utan att appen öppnas.
 
 ## Nå telefonen från internet
@@ -104,7 +108,9 @@ Google Play begränsar appar som hämtar körbar kod. Räkna med att Docker-prog
 
 - Trafiken på det egna nätverket är okrypterad `http`, precis som hos de flesta prylar i hemmet. Använd Tailscale eller en länk om andra kan lyssna.
 - *Visa på tv* släpper in enheter på det egna nätverket utan kod, men bara till bilder, film och ljud. Det pausas när servern nås från internet.
-- Fem felaktiga koder ger en minuts paus. Via internetlänk är gränsen trettio, eftersom alla besökare då delar adress.
+- Fem felaktiga koder ger en minuts paus. För alla som kommer via en internetlänk finns också ett gemensamt tak på hundra.
+- Utan kod svarar en server bara på telefonens egna adresser, så att en främmande webbsida inte kan låtsas vara den.
+- IPv6-adresser utanför det egna nätverket nekas, för annars kan en telefon med publik IPv6-adress vara nåbar från hela internet.
 - Nycklarna till länktjänsterna är inbyggda i appen, så en falsk server avvisas. Nyckeln till en egen server godkänner du första gången.
 
 ## Licenser

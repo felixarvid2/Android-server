@@ -32,6 +32,13 @@ dialog.sheet p { margin: 0 0 16px; }
 #drop::before { content: ""; width: 128px; aspect-ratio: 1; border-radius: 38px; background: var(--art) center / 72% no-repeat var(--lit); }
 #drop b { font-size: 1.4rem; }
 #drop span { font-weight: 400; color: var(--soft); }
+dialog.editor { width: min(960px, 100%); height: 100dvh; max-height: 100dvh; flex-direction: column; }
+dialog.editor[open] { display: flex; }
+@media (min-width: 700px) { dialog.editor { height: 86vh; } }
+.editor textarea { flex: 1; min-height: 0; width: 100%; padding: 14px 16px; border: 1.5px solid var(--line); border-radius: 18px; background: transparent; color: var(--ink); font: 15px/1.5 ui-monospace, Menlo, Consolas, monospace; resize: none; tab-size: 4; }
+.row { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.row > :first-child { flex: 1; min-width: 0; }
+.stack input { margin-bottom: 4px; }
 </style>
 </head>
 <body data-server="filer">
@@ -170,7 +177,7 @@ function row(item) {
   if (!item.dir) open.target = "_blank";
   const li = el("li", {}, open);
   if (!item.dir) li.append(el("a", { className: "button icon", href: url("/fil/", p) + "?ladda=1", textContent: "↓", title: "Hämta", ariaLabel: "Hämta " + item.name }));
-  if (item.dir || data.canDelete) li.append(el("button", { className: "icon", textContent: "⋯", title: "Mer", ariaLabel: "Mer för " + item.name, onclick: () => menu(item) }));
+  li.append(el("button", { className: "icon", textContent: "⋯", title: "Mer", ariaLabel: "Mer för " + item.name, onclick: () => menu(item) }));
   return li;
 }
 
@@ -196,6 +203,74 @@ const askName = (title, value, action) => sheet(title, (box, close) => {
   // Markera namnet men inte filändelsen, så att den inte försvinner av misstag.
   requestAnimationFrame(() => { input.focus(); const dot = value.lastIndexOf("."); input.setSelectionRange(0, dot > 0 ? dot : value.length); });
 });
+/** Delar en länk som fungerar utan kod. */
+async function share(item) {
+  const hours = await sheet("Länk till " + item.name, (box, close) => box.append(
+    el("p", { className: "soft", textContent: "Den som får länken kommer bara åt det här, och behöver ingen kod. Hur länge ska den gälla?" }),
+    buttons(["1 timme", () => close(1)], ["1 dag", () => close(24)], ["1 vecka", () => close(168)])));
+  if (!hours) return;
+  let link;
+  try {
+    const answer = await send("POST", `/api/link?path=${q(full(item))}&hours=${hours}`);
+    if (!answer.ok) throw new Error(await answer.text());
+    link = location.origin + await answer.text();
+  } catch (e) { return fail(reason(e)); }
+  const near = /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[|localhost$)|\.local$/.test(location.hostname);
+  await sheet("Länken är klar", (box, close) => {
+    const input = el("input", { type: "text", value: link, readOnly: true, ariaLabel: "Länk", onfocus: () => input.select() });
+    const copy = async e => {
+      input.select();
+      // Utan https finns inte det nya sättet att kopiera.
+      try { await navigator.clipboard.writeText(link); } catch { document.execCommand("copy"); }
+      e.target.textContent = "Kopierad";
+    };
+    box.append(el("p", { className: "soft", textContent: near ? "Fungerar för den som är på samma nätverk, så länge servern är igång." : "Fungerar så länge servern är igång." }),
+      input, buttons(["Kopiera", copy, ""], ...(navigator.share ? [["Dela", () => navigator.share({ url: link }).catch(() => {})]] : []), ["Klar", () => close()]));
+  });
+}
+
+const isText = item => !item.dir && item.size < 1e6 && /\.(txt|md|csv|tsv|json|xml|ya?ml|ini|conf|cfg|log|srt|vtt|html?|css|js|ts|py|sh|kt|java|c|h|sql|toml|env|bat)$/i.test(item.name);
+async function edit(item) {
+  const p = full(item);
+  let text;
+  try {
+    const answer = await fetch(url("/fil/", p), { cache: "no-store" });
+    if (!answer.ok) throw new Error("Filen kunde inte öppnas.");
+    // En fil med en annan teckenkodning skulle förstöras när den sparas.
+    try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await answer.arrayBuffer()); } catch { throw new Error("Filen är inte sparad som vanlig text, så den går inte att ändra här."); }
+  } catch (e) { return fail(reason(e)); }
+  // Textrutan har alltid bara \n. Windows-filer ska få tillbaka sina radslut.
+  const windows = text.includes("\r\n");
+  let modified = item.modified;
+  await sheet(item.name, (box, close) => {
+    box.classList.add("editor");
+    const area = el("textarea", { value: text, spellcheck: false, ariaLabel: item.name });
+    let saved = area.value;
+    const status = el("span", { className: "soft", role: "status" });
+    const save = el("button", { textContent: "Spara", onclick: async () => {
+      const now = area.value;
+      save.disabled = true;
+      status.className = "soft"; status.textContent = "Sparar";
+      try {
+        const answer = await send("PUT", `/api/text?path=${q(p)}&modified=${modified}`, windows ? now.replaceAll("\n", "\r\n") : now);
+        if (!answer.ok) throw new Error(answer.status === 401 ? "Logga in igen i en annan flik." : await answer.text());
+        modified = (await answer.json()).modified;
+        saved = now;
+        status.textContent = "Sparat";
+      } catch (e) { status.className = "error"; status.textContent = reason(e); }
+      save.disabled = false;
+    } });
+    const leave = () => { if (area.value === saved || confirm("Stänga utan att spara?")) close(); };
+    area.oninput = () => { status.textContent = ""; };
+    box.oncancel = e => { e.preventDefault(); leave(); };
+    box.onkeydown = e => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save.click(); } };
+    box.append(area, el("div", { className: "row" }, status, el("button", { className: "quiet", textContent: "Stäng", onclick: leave }), save));
+    // Ett tryck utanför får inte kasta det man har skrivit.
+    requestAnimationFrame(() => { box.onclick = null; area.focus(); area.setSelectionRange(0, 0); });
+  });
+  load();
+}
+
 const askDelete = (what, folder) => sheet(`Ta bort ${what}?`, (box, close) =>
   box.append(el("p", { className: "soft", textContent: (folder ? "Allt i mappen följer med. " : "") + "Det går inte att ångra." }),
     buttons(["Ta bort", () => close(true), "danger"], ["Avbryt", () => close(false)])));
@@ -238,8 +313,12 @@ async function menu(item) {
   const p = full(item);
   const wanted = await sheet(item.name, (box, close) => box.append(buttons(
     ["Hämta" + (item.dir ? " som zip" : ""), () => close("get"), ""],
+    ["Dela med en länk", () => close("share")],
+    ...(data.canDelete && data.canUpload && isText(item) ? [["Ändra texten", () => close("edit")]] : []),
     ...(data.canDelete ? [["Byt namn", () => close("name")], ["Flytta", () => close("move")], ["Ta bort", () => close("delete"), "danger"]] : []))));
   if (wanted === "get") location.href = item.dir ? "/zip?path=" + q(p) : url("/fil/", p) + "?ladda=1";
+  if (wanted === "share") share(item);
+  if (wanted === "edit") edit(item);
   if (wanted === "move") moveAll([p]);
   if (wanted === "delete" && await askDelete(item.name, item.dir)) change(["/api/delete?path=" + q(p)]);
   if (wanted === "name") {

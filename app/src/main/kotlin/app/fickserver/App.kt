@@ -20,6 +20,8 @@ class App : Application() {
 
     /** Det som någon har delat med appen och som väntar på ett svar i delningsrutan. */
     val incoming = MutableStateFlow<Incoming?>(null)
+    /** Sidan som en notis ska öppna. */
+    val show = MutableStateFlow<String?>(null)
     val programs by lazy { ProgramManager(this, settings, publicAccess) }
 
     override fun onCreate() {

@@ -63,6 +63,7 @@ class HostService : Service() {
         resumePrograms.forEach { programs.start(it, resume = true) }
 
         if (watcher == null) {
+            scope.launch(Dispatchers.Default) { watchForAlerts() }
             watcher = scope.launch {
                 combine(servers.states, programs.states) { _, _ -> servers.active to programs.active }.distinctUntilChanged().collect { (active, activePrograms) ->
                     app.settings.active = active

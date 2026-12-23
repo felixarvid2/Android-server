@@ -89,7 +89,12 @@ class MainActivity : ComponentActivity() {
     private fun receive(intent: Intent) {
         // Öppnas appen från listan över senaste appar kommer den gamla delningen med en gång till.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        intent.getStringExtra(SHOW)?.let { app.show.value = it }
         app.incoming.value = Incoming.from(intent) ?: return
+    }
+
+    companion object {
+        const val SHOW = "visa"
     }
 }
 
@@ -122,6 +127,11 @@ private fun Main() {
     val isProgram = programs.any { it.id == screen } || recipes.any { it.id == screen }
 
     BackHandler(screen != HOME, if (isProgram) leaveProgram else home)
+    val asked by app.show.collectAsStateWithLifecycle()
+    LaunchedEffect(asked) {
+        ServerType.byId(asked)?.let { screen = it.id }
+        app.show.value = null
+    }
     val grid = rememberLazyGridState()
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
         SharedTransitionLayout(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
