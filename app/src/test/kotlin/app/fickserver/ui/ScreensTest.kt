@@ -211,6 +211,16 @@ class ScreensTest {
         }
     }
 
+    @Test fun delaTill() = shoot("dela-till", "h1500dp") {
+        Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(24.dp), Arrangement.spacedBy(16.dp)) {
+            ShareContent(Incoming(List(3) { android.net.Uri.parse("content://bilder/$it") }, null, true), null) {}
+            ShareContent(Incoming(emptyList(), "https://exempel.se", false), ServerType.FILES) {}
+            TimerContent(60) {}
+        }
+    }
+    @Test fun kameraIgang() = shoot("kamera-igang", "h2300dp") { Server(ServerType.CAMERA, ServerState.Running, config = configs.getValue(ServerType.CAMERA).copy(motion = true, stopAfter = 60)) }
+    @Test fun mediaIgang() = shoot("media-igang", "h2400dp-night") { Server(ServerType.MEDIA, ServerState.Running, config = configs.getValue(ServerType.MEDIA).copy(tv = true)) }
+
     @Test fun handelser() = shoot("handelser", "h500dp") {
         val now = 1_798_000_000_000
         Column(Modifier.padding(16.dp)) {

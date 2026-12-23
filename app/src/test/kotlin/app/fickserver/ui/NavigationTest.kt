@@ -1,5 +1,6 @@
 package app.fickserver.ui
 
+import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
@@ -7,6 +8,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -14,6 +16,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import app.fickserver.app
+import app.fickserver.engine.ServerType
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -76,5 +81,28 @@ class NavigationTest {
         compose.onNodeWithText("Avbryt").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Hämta och starta").assertDoesNotExist()
+    }
+
+    /** En annan app delar en text hit. Den ska hamna i mappen, och servern ska starta och visas. */
+    @Test fun delaTillAppen() {
+        val folder = compose.activity.app.servers.ownFolder(ServerType.FILES)
+        folder.deleteRecursively()
+        compose.activity.app.incoming.value = Incoming.from(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Handla mjölk\nJa"))
+        compose.waitForIdle()
+        compose.onNodeWithText("Dela texten").assertExists()
+        compose.onNodeWithText("Går att hämta från vilken webbläsare som helst").performClick()
+        compose.waitUntil(5_000) { File(folder, "Handla mjölk.txt").exists() }
+        assertEquals("Handla mjölk\nJa", File(folder, "Handla mjölk.txt").readText())
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Så ansluter du").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun valjTimer() {
+        compose.onNodeWithText("Fildelning").performClick()
+        compose.onNodeWithText("Stäng av automatiskt").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Efter 1 timme").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Efter 1 timme").assertExists()
+        assertEquals(60, compose.activity.app.settings.config(ServerType.FILES).stopAfter)
     }
 }

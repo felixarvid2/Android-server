@@ -260,6 +260,102 @@ class ServersTest {
         assertTrue(tree.find("hem/kök/temp").isEmpty())
     }
 
+    private fun browse(id: String, flag: String = "BrowseDirectChildren", start: Int = 0, count: Int = 0) = request(
+        "POST", "/tv/innehall",
+        "<s:Envelope xmlns:s=\"x\"><s:Body><u:Browse xmlns:u=\"y\"><ObjectID>$id</ObjectID><BrowseFlag>$flag</BrowseFlag><StartingIndex>$start</StartingIndex><RequestedCount>$count</RequestedCount></u:Browse></s:Body></s:Envelope>",
+        "SOAPACTION", "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"",
+    )
+
+    @Test fun tvBrowsesAndPlays() {
+        val root = start(ServerType.MEDIA) { it.copy(tv = true) }
+        File(root, "Resa & sol").mkdirs()
+        File(root, "Resa & sol/Båt.mp4").writeText("0123456789")
+        File(root, "a.jpg").writeText("x")
+        File(root, "hemligt.txt").writeText("x")
+        File(root, ".dold.jpg").writeText("x")
+        fun parse(text: String) = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(text.byteInputStream())
+
+        val device = parse(request("GET", "/tv/enhet.xml").body())
+        val urls = (0 until 2).map { device.getElementsByTagName("SCPDURL").item(it).textContent }
+        urls.forEach { assertEquals("scpd", parse(request("GET", it).body()).documentElement.tagName) }
+
+        val answer = parse(browse("0").body())
+        assertEquals("2", answer.getElementsByTagName("TotalMatches").item(0).textContent)
+        val list = parse(answer.getElementsByTagName("Result").item(0).textContent)
+        val folder = list.getElementsByTagName("container").item(0)
+        assertEquals("Resa & sol", folder.textContent.removeSuffix("object.container.storageFolder"))
+        val id = folder.attributes.getNamedItem("id").textContent
+        val inside = parse(parse(browse(id).body()).getElementsByTagName("Result").item(0).textContent)
+        assertEquals("0", folder.attributes.getNamedItem("parentID").textContent)
+        assertEquals(id, inside.getElementsByTagName("item").item(0).attributes.getNamedItem("parentID").textContent)
+        val res = inside.getElementsByTagName("res").item(0)
+        assertTrue(res.attributes.getNamedItem("protocolInfo").textContent.startsWith("http-get:*:video/mp4:DLNA.ORG_OP=01"))
+        val film = res.textContent.substringAfter(":$port")
+        val part = request("GET", film, null, "Range", "bytes=3-5")
+        assertEquals("345", part.body())
+        assertEquals("Streaming", part.header("transferMode.dlna.org"))
+        assertEquals(200, request("HEAD", film).statusCode())
+
+        assertEquals("1", parse(browse("0", start = 1, count = 1).body()).getElementsByTagName("NumberReturned").item(0).textContent)
+        assertTrue("-1" in browse("0", "BrowseMetadata").body())
+        assertEquals(500, browse("finnsinte").statusCode())
+        for (path in listOf("/tv/fil/hemligt.txt", "/tv/fil/.dold.jpg", "/tv/tumme/.dold.jpg")) assertEquals(path, 404, request("GET", path).statusCode())
+        assertEquals("Second-1800", request("SUBSCRIBE", "/tv/handelser").header("TIMEOUT"))
+        assertEquals("ssdp:all", ssdpSearch("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nst: ssdp:all\r\n\r\n"))
+        assertNull(ssdpSearch("NOTIFY * HTTP/1.1\r\nNT: x\r\n"))
+    }
+
+    @Test fun onlyTvOnTheHomeNetworkSkipsTheCode() {
+        start(ServerType.MEDIA) { it.copy(tv = true, password = "123456") }
+        // Den här datorn räknas som en tunnel och inte som en tv.
+        assertEquals(401, request("GET", "/tv/enhet.xml").statusCode())
+        assertEquals(401, request("GET", "/tv/fil/x.jpg").statusCode())
+        assertTrue(fromHome("192.168.1.7", "192.168.1.24:8082", null))
+        assertTrue(fromHome("10.0.0.3", "10.0.0.2:8082", null))
+        assertFalse("tunnel", fromHome("127.0.0.1", "192.168.1.24:8082", null))
+        assertFalse("tunnel", fromHome("192.168.1.7", "192.168.1.24:8082", "8.8.8.8"))
+        assertFalse("internet", fromHome("8.8.8.8", "192.168.1.24:8082", null))
+        assertFalse("tailscale", fromHome("100.80.1.2", "100.80.1.1:8082", null))
+        assertFalse("webbsida", fromHome("192.168.1.7", "elak.se:8082", null))
+        assertFalse(fromHome("fe80::1", "192.168.1.24:8082", null))
+    }
+
+    @Test fun tvIsPausedWhileOnTheInternet() {
+        port = ServerSocket(0).use { it.localPort }
+        val env = ServerEnv(ServerType.MEDIA, ServerConfig(port, "123456", tv = true), log, "h", FileStorage(temp.root), temp.root, isPublic = { true })
+        running = startServer(env)
+        assertEquals(401, request("GET", "/tv/enhet.xml").statusCode())
+        assertEquals(200, request("GET", "/tv/enhet.xml", null, "Authorization", "Bearer 123456").statusCode())
+    }
+
+    @Test fun motionIsSeenButNotLightChanges() {
+        val detector = MotionDetector(432)
+        val random = java.util.Random(1)
+        fun frame(light: Float = 100f, person: Int? = null) = FloatArray(432) {
+            light + random.nextGaussian().toFloat() * 2 + if (person != null && it % 24 in person..person + 3 && it / 24 in 6..14) 50f else 0f
+        }
+        repeat(50) { assertFalse(detector.feed(frame())) }
+        // Någon tänder lampan.
+        repeat(20) { assertFalse(detector.feed(frame(150f))) }
+        val seen = (0 until 5).map { detector.feed(frame(150f, 4 + it * 2)) }
+        assertEquals(listOf(false, true, true, true, true), seen)
+        // En sak som ställs i bilden slutar räknas.
+        repeat(60) { detector.feed(frame(150f, 10)) }
+        repeat(20) { assertFalse(detector.feed(frame(150f, 10))) }
+    }
+
+    @Test fun motionLogKeepsTheLatest() {
+        val folder = File(temp.root, "rorelse")
+        MotionLog(folder, keep = 3).apply { (1L..5L).forEach { add(byteArrayOf(it.toByte()), it) } }
+        MotionLog(folder, keep = 3).apply {
+            assertEquals(listOf(5L, 4L, 3L), all())
+            assertArrayEquals(byteArrayOf(4), get(4))
+            assertNull(get(1))
+            clear()
+        }
+        assertEquals(0, folder.list()!!.size)
+    }
+
     @Test fun largeFileSurvivesRoundTrip() {
         val root = start(ServerType.FILES)
         val data = ByteArray(20_000_000) { (it * 31).toByte() }

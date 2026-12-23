@@ -38,7 +38,14 @@ class Settings(context: Context) {
     /** Servrar som var igång senast. Används om Android stänger appen och sedan startar tjänsten igen. */
     var active: Set<ServerType>
         get() = prefs.getStringSet("igang", null).orEmpty().mapNotNull { ServerType.byId(it) }.toSet()
-        set(value) = prefs.edit { putStringSet("igang", value.map { it.id }.toSet()) }
+        set(value) = prefs.edit {
+            val ids = value.map { it.id }.toSet()
+            putStringSet("igang", ids)
+            if (ids.isNotEmpty()) putStringSet("senast", ids)
+        }
+
+    /** Det som var igång innan allt stängdes av. */
+    val last: Set<ServerType> get() = prefs.getStringSet("senast", null).orEmpty().mapNotNull { ServerType.byId(it) }.toSet()
 
     /** Program ur Docker-avbilder, i den ordning de lades till. */
     private val programState = MutableStateFlow(

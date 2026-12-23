@@ -67,6 +67,20 @@ internal fun Route.videoRoutes(env: ServerEnv, title: String) {
             }
         }
     }
+
+    val motion = env.motion ?: return
+    get("/api/rorelse") { call.respondJson(motion.all().joinToString(",", """{"on":${env.config.motion},"times":[""", "]}")) }
+    get("/rorelse/{time}") {
+        val time = call.parameters["time"]!!.removeSuffix(".jpg").toLongOrNull()
+        val picture = time?.let { withContext(Dispatchers.IO) { motion.get(it) } } ?: return@get call.respondText("Finns inte", status = HttpStatusCode.NotFound)
+        call.response.header(HttpHeaders.CacheControl, "private, max-age=86400")
+        call.respondBytes(picture, ContentType.Image.JPEG)
+    }
+    delete("/api/rorelse") {
+        if (call.rejectForeign()) return@delete
+        withContext(Dispatchers.IO) { motion.clear() }
+        call.respondJson("{}")
+    }
 }
 
 // ---------- Chatt ----------

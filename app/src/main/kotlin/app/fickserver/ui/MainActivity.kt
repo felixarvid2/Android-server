@@ -2,6 +2,7 @@ package app.fickserver.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -71,7 +72,18 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // Appen tonar själv ut innehållet bakom knapparna längst ner.
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+        // Vrids telefonen har delningen redan tagits emot.
+        if (savedInstanceState == null) receive(intent)
         setContent { FickserverTheme { Main() } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
+    private fun receive(intent: Intent) {
+        app.incoming.value = Incoming.from(intent) ?: return
     }
 }
 
@@ -142,6 +154,13 @@ private fun Main() {
                         { app.programs.toggle(it) },
                     ) { screen = HELP }
                 } }
+            }
+            val incoming by app.incoming.collectAsStateWithLifecycle()
+            incoming?.let { files ->
+                ShareSheet(files, { app.incoming.value = null }) { type ->
+                    screen = type.id
+                    if (!app.servers.states.value.getValue(type).active) toggle(type)
+                }
             }
             val background = MaterialTheme.colorScheme.background
             Box(Modifier.fillMaxSize(), Alignment.BottomCenter) { Spacer(

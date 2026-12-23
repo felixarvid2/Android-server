@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
+import java.io.IOException
 
 enum class ServerType(val id: String, val defaultPort: Int, val scheme: String = "http") {
     FILES("filer", 8080),
@@ -54,8 +55,14 @@ data class ServerConfig(
     val onlyReceive: Boolean = false,
     val title: String = "",
     val text: String = "",
+    /** Tv-apparater på det egna nätverket släpps in utan kod. Bara Bilder och film. */
+    val tv: Boolean = false,
     val frontCamera: Boolean = false,
     val highQuality: Boolean = false,
+    /** Kameran sparar en bild när något rör sig. */
+    val motion: Boolean = false,
+    /** Så många minuter efter starten stängs servern av, eller null om den ska vara igång tills någon stoppar den. */
+    val stopAfter: Int? = null,
     val autoStart: Boolean = false,
     /** Hur servern nås från internet just nu, eller null om den bara finns på det egna nätverket. */
     val publicBy: PublicMethod? = null,
@@ -100,6 +107,11 @@ class ServerEnv(
     val thumbnail: (path: String) -> ByteArray? = { null },
     /** Mätvärden om telefonen, som namn och JSON-värde. */
     val status: () -> Map<String, JsonPrimitive> = { emptyMap() },
+    /** Namnet som syns på tv:n. */
+    val deviceName: String = "Fickserver",
+    /** Sant medan servern går att nå från internet. */
+    val isPublic: () -> Boolean = { false },
+    val motion: MotionLog? = null,
 )
 
 interface RunningServer {
@@ -111,7 +123,10 @@ class PortInUseException(val port: Int) : Exception("Port $port används redan")
 fun startServer(env: ServerEnv): RunningServer = when (env.type) {
     ServerType.FILES -> startHttp(env) { filesRoutes(env) }
     ServerType.WEBSITE -> startHttp(env) { websiteRoutes(env) }
-    ServerType.MEDIA -> startHttp(env) { mediaRoutes(env) }
+    ServerType.MEDIA -> startHttp(env, isOpen = { isTv(env, it) }) {
+        mediaRoutes(env)
+        tvRoutes(env)
+    }.withBeacon(env)
     ServerType.CAMERA -> startHttp(env) { videoRoutes(env, "Kamera") }
     ServerType.SCREEN -> startHttp(env) { videoRoutes(env, "Skärm") }
     ServerType.SOUND -> startHttp(env) { soundRoutes(env) }
@@ -124,4 +139,22 @@ fun startServer(env: ServerEnv): RunningServer = when (env.type) {
     ServerType.API -> startHttp(env) { apiRoutes(env) }
     ServerType.FTP -> FtpServer(env).also { it.start() }
     ServerType.MQTT -> MqttBroker(env).also { it.start() }
+}
+
+/** Går det inte att ropa på nätverket fungerar allt annat ändå. */
+private fun RunningServer.withBeacon(env: ServerEnv): RunningServer {
+    if (!env.config.tv) return this
+    val beacon = TvBeacon(env)
+    try {
+        beacon.start()
+    } catch (_: IOException) {
+        env.log.add("Fickserver", "kunde inte visa sig för tv-apparater")
+        return this
+    }
+    return object : RunningServer {
+        override fun stop() {
+            beacon.stop()
+            this@withBeacon.stop()
+        }
+    }
 }

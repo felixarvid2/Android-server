@@ -4,13 +4,17 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.content.getSystemService
 import androidx.core.net.toUri
 import app.fickserver.data.Settings
 import app.fickserver.engine.ActivityLog
 import app.fickserver.engine.FileStorage
+import app.fickserver.engine.MotionLog
 import app.fickserver.engine.PortInUseException
 import app.fickserver.engine.PublicMethod
 import app.fickserver.engine.RunningServer
@@ -22,10 +26,12 @@ import app.fickserver.engine.freeName
 import app.fickserver.engine.safeFileName
 import app.fickserver.engine.startServer
 import app.fickserver.engine.write
+import app.fickserver.ui.info
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -63,7 +69,16 @@ class ServerManager(private val context: Context, private val settings: Settings
     private val locks = ServerType.entries.associateWith { Mutex() }
     private val instances = ConcurrentHashMap<ServerType, RunningServer>()
     private val sources = ConcurrentHashMap<ServerType, PhoneSource>()
+    private val discovery = Discovery(context)
+    private val multicast = context.getSystemService<WifiManager>()?.createMulticastLock("fickserver:tv")?.apply { setReferenceCounted(false) }
+    private val timers = ConcurrentHashMap<ServerType, Job>()
     private var screenConsent: Intent? = null
+
+    /** När servrar stängs av automatiskt, i millisekunder. */
+    private val stops = MutableStateFlow<Map<ServerType, Long>>(emptyMap())
+    val stopTimes = stops.asStateFlow()
+
+    private val motionLog by lazy { MotionLog(File(context.filesDir, "rorelse")) }
 
     /** Servrar som tjänsten just nu håller i förgrunden. Kamera, mikrofon och skärm får inte öppnas innan dess. */
     val foreground = MutableStateFlow<Set<ServerType>>(emptySet())
@@ -89,7 +104,22 @@ class ServerManager(private val context: Context, private val settings: Settings
             Log.w(TAG, "Tjänsten fick inte starta", e)
             return set(type, ServerState.Failed("Android tillät inte att servern startades i bakgrunden. Öppna appen och försök igen."))
         }
+        setTimer(type)
         sync(type)
+    }
+
+    /** Stänger av servern när tiden är ute. Räknas från att den startades, eller från att tiden ändrades. */
+    private fun setTimer(type: ServerType) {
+        timers.remove(type)?.cancel()
+        val minutes = settings.config(type).stopAfter?.takeIf { states.value.getValue(type).active }
+        if (minutes == null) return stops.update { it - type }
+        stops.update { it + (type to System.currentTimeMillis() + minutes * 60_000L) }
+        timers[type] = scope.launch {
+            delay(minutes * 60_000L)
+            if (!states.value.getValue(type).active) return@launch
+            log(type).add("Fickserver", "stängde av servern när tiden var ute")
+            stop(type)
+        }
     }
 
     /** Skärmdelning kräver ett nytt ja från användaren varje gång. */
@@ -101,6 +131,7 @@ class ServerManager(private val context: Context, private val settings: Settings
     fun stop(type: ServerType) {
         settings.update(type) { it.copy(publicBy = null) }
         set(type, ServerState.Off)
+        setTimer(type)
         sync(type)
     }
 
@@ -111,7 +142,8 @@ class ServerManager(private val context: Context, private val settings: Settings
         val before = settings.config(type)
         settings.update(type, change)
         if (!states.value.getValue(type).active) return
-        val sameServer = settings.config(type).copy(autoStart = before.autoStart, publicBy = before.publicBy) == before
+        if (settings.config(type).stopAfter != before.stopAfter) setTimer(type)
+        val sameServer = settings.config(type).copy(autoStart = before.autoStart, publicBy = before.publicBy, stopAfter = before.stopAfter) == before
         sync(type, restart = !sameServer)
     }
 
@@ -177,14 +209,20 @@ class ServerManager(private val context: Context, private val settings: Settings
             if (storage != null && storage.stat("") == null) throw IOException("Mappen saknas")
             if (type.needsScreen) withTimeout(10_000) { foreground.first { type in it } }
             val source = sources[type] ?: openSource(type, config)?.also { sources[type] = it }
+            // Utan det här släpper telefonen inte igenom det som tv-apparater ropar ut.
+            if (type == ServerType.MEDIA && config.tv) multicast?.acquire()
             val thumbnails = if (type == ServerType.MEDIA || type == ServerType.FILES) thumbnails(type, storage!!) else null
             instances[type] = startServer(
                 ServerEnv(
                     type, config, log(type), settings.secret, storage, context.filesDir, source,
                     thumbnail = { thumbnails?.get(it) },
                     status = { phoneStatus(context) },
+                    deviceName = "Fickserver på ${Build.MODEL}",
+                    isPublic = { settings.config(type).publicBy != null },
+                    motion = if (type == ServerType.CAMERA) motionLog else null,
                 ),
             )
+            discovery.show(type, type.info.name, config.port)
         } catch (e: Exception) {
             Log.w(TAG, "${type.id} kunde inte starta", e)
             sources.remove(type)?.close()
@@ -194,7 +232,7 @@ class ServerManager(private val context: Context, private val settings: Settings
 
     @SuppressLint("MissingPermission") // Gränssnittet frågar innan servern startas, och ett nej blir ett vanligt fel här.
     private suspend fun openSource(type: ServerType, config: ServerConfig): PhoneSource? = when (type) {
-        ServerType.CAMERA -> CameraSource(context).also { it.openOrClose { open(config.frontCamera, config.highQuality) } }
+        ServerType.CAMERA -> CameraSource(context, if (config.motion) ::saveMotion else null).also { it.openOrClose { open(config.frontCamera, config.highQuality) } }
         ServerType.SOUND -> MicrophoneSource().also { it.openOrClose { open() } }
         ServerType.SCREEN -> {
             val consent = screenConsent ?: throw SecurityException("Skärmdelning är inte godkänd")
@@ -202,6 +240,15 @@ class ServerManager(private val context: Context, private val settings: Settings
             ScreenSource(context, consent) { stop(ServerType.SCREEN) }.also { it.openOrClose { open() } }
         }
         else -> null
+    }
+
+    private fun saveMotion(picture: ByteArray) {
+        log(ServerType.CAMERA).add("Kameran", "såg en rörelse")
+        try {
+            motionLog.add(picture)
+        } catch (e: IOException) {
+            Log.w(TAG, "Bilden kunde inte sparas", e)
+        }
     }
 
     private suspend fun <T : PhoneSource> T.openOrClose(open: suspend T.() -> Unit) = try {
@@ -212,6 +259,8 @@ class ServerManager(private val context: Context, private val settings: Settings
     }
 
     private suspend fun close(type: ServerType, keepSource: Boolean = false) {
+        discovery.hide(type)
+        if (type == ServerType.MEDIA && multicast?.isHeld == true) multicast.release()
         try {
             instances.remove(type)?.stop()
         } catch (e: Exception) {
@@ -268,9 +317,22 @@ class ServerManager(private val context: Context, private val settings: Settings
         }
     }
 
+    /** Sparar en text som en fil. Den får sitt namn efter de första orden. */
+    suspend fun addText(type: ServerType, text: String): Boolean = withContext(Dispatchers.IO) {
+        val title = text.trim().lineSequence().first().substringAfter("://").replace('/', ' ').take(40).trim()
+        try {
+            val storage = storage(type)
+            storage.write(storage.freeName("", (safeFileName(title) ?: "Text") + ".txt")) { it.write(text.toByteArray()) }
+            true
+        } catch (e: IOException) {
+            Log.w(TAG, "Texten kunde inte läggas till", e)
+            false
+        }
+    }
+
     private fun displayName(uri: Uri): String =
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "fil"
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: uri.lastPathSegment ?: "fil"
 
     private companion object {
         const val TAG = "Fickserver"
