@@ -3,9 +3,9 @@
 En Android-app som gör telefonen till en server. Välj vad den ska göra, tryck på knappen och skanna QR-koden med den andra enheten.
 
 <p>
-  <img src="docs/hem.png" width="24%" alt="Startsidan med servrar i grupper">
+  <img src="docs/hem.png" width="24%" alt="Startsidan med tre servrar igång och telefonen i fickan">
   <img src="docs/server.png" width="24%" alt="Fildelning igång med adress, kod och QR-kod">
-  <img src="docs/internet.png" width="24%" alt="Fem sätt att nå servern från internet">
+  <img src="docs/internet.png" width="24%" alt="Vägen från telefonen till besökaren och vilka sträckor som är krypterade">
   <img src="docs/docker.png" width="24%" alt="Listan med Docker-program">
 </p>
 
@@ -62,6 +62,12 @@ Kräver JDK 21 och Android SDK med plattform 37.2.
 ```
 
 APK-filen hamnar i `app/build/outputs/apk/release/`. Testet mot Docker Hub körs bara när `FICKSERVER_ONLINE=1` är satt.
+
+Testerna ritar också alla skärmar till `app/build/skarmbilder/`, så att en ändring syns utan telefon. Bilderna i `ui/Art.kt` används både i appen och på webbsidorna. Har du ändrat en bild skriver du ut den på nytt till webbsidorna:
+
+```sh
+SKRIV_BILDER=1 ./gradlew :app:testDebugUnitTest --tests '*WebArtTest*'
+```
 
 | Mapp | Innehåll |
 |---|---|

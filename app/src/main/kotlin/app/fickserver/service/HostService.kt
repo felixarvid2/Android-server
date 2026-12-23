@@ -97,6 +97,7 @@ class HostService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFF4A6E9F.toInt())
             .setContentTitle(if (names.size == 1) "En server är igång" else "${names.size} servrar är igång")
             .setContentText(names.joinToString(", "))
             .setContentIntent(open)

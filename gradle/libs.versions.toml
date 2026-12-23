@@ -17,6 +17,7 @@ sshd = "2.21.0"
 paho = "1.2.5"
 junit = "4.13.2"
 commonsNet = "3.13.0"
+robolectric = "4.18.1"
 
 [libraries]
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
@@ -43,6 +44,9 @@ bouncycastle = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "boun
 sshd = { module = "org.apache.sshd:sshd-core", version.ref = "sshd" }
 paho = { module = "org.eclipse.paho:org.eclipse.paho.client.mqttv3", version.ref = "paho" }
 commons-net = { module = "commons-net:commons-net", version.ref = "commonsNet" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+compose-ui-test = { module = "androidx.compose.ui:ui-test-junit4" }
+compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -14,46 +14,63 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.fickserver.app
 import app.fickserver.engine.ServerType
-import app.fickserver.service.LocalNetwork
 import app.fickserver.programs.recipes
+import app.fickserver.service.LocalNetwork
 import app.fickserver.service.PhoneAddresses
 import app.fickserver.service.ProgramState
 import app.fickserver.service.PublicState
+import app.fickserver.service.ServerState
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Appen tonar själv ut innehållet bakom knapparna längst ner.
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         setContent { FickserverTheme { Main() } }
     }
 }
@@ -62,6 +79,9 @@ private const val HOME = "hem"
 private const val HELP = "hjalp"
 const val PROGRAMS = "docker-program"
 const val DOCKER = "riktig-docker"
+
+/** Låter bilden på en ruta flyga till sin plats på sidan som öppnas. */
+val LocalSharedArt = compositionLocalOf<@Composable (String) -> Modifier> { { Modifier } }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -87,12 +107,26 @@ private fun Main() {
     val grid = rememberLazyGridState()
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
         SharedTransitionLayout(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            AnimatedContent(screen, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "skärm") { current ->
+            AnimatedContent(screen, transitionSpec = {
+                // Undersidor kommer underifrån, och startsidan ligger still bakom.
+                val deeper = targetState != HOME
+                (fadeIn(tween(200, 90)) + if (deeper) slideInVertically(tween(320)) { it / 14 } else EnterTransition.None) togetherWith
+                    (fadeOut(tween(90)) + if (deeper) ExitTransition.None else slideOutVertically(tween(240)) { it / 14 })
+            }, label = "skärm") { current ->
                 val shared: @Composable (String) -> Modifier = { id ->
-                    Modifier.sharedBounds(rememberSharedContentState(id), this@AnimatedContent)
+                    val type = ServerType.byId(id)
+                    val lit = if (type != null) type.info.lit.takeIf { states[type] is ServerState.Running }
+                    else programs.firstOrNull { it.id == id && programStates[id] is ProgramState.Running }?.info?.lit
+                    val color = lit ?: MaterialTheme.colorScheme.surfaceContainer
+                    // Rutan själv ligger kvar hela vägen. Bara innehållet byts, och det gamla hinner bort innan det nya kommer.
+                    Modifier
+                        .sharedBounds(rememberSharedContentState("yta $id"), this@AnimatedContent, EnterTransition.None, ExitTransition.None)
+                        .drawBehind { if (isTransitionActive) drawRoundRect(color, cornerRadius = CornerRadius(28.dp.toPx())) }
+                        .sharedBounds(rememberSharedContentState(id), this@AnimatedContent, fadeIn(tween(180, 90)), fadeOut(tween(90)))
                 }
+                val art: @Composable (String) -> Modifier = { id -> Modifier.sharedElement(rememberSharedContentState("bild $id"), this@AnimatedContent) }
                 val type = ServerType.byId(current)
-                when {
+                CompositionLocalProvider(LocalSharedArt provides art) { when {
                     type != null -> DetailScreen(
                         type, states.getValue(type), configs.getValue(type), public[type.id] ?: PublicState.Off, addresses, insets, shared(type.id), { toggle(type) }, home,
                     )
@@ -107,12 +141,17 @@ private fun Main() {
                         states, configs, programs, programStates, public, addresses.local, insets, grid, shared, { screen = it }, toggle,
                         { app.programs.toggle(it) },
                     ) { screen = HELP }
-                }
+                } }
             }
+            val background = MaterialTheme.colorScheme.background
+            Box(Modifier.fillMaxSize(), Alignment.BottomCenter) { Spacer(
+                Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBars)
+                    .background(Brush.verticalGradient(listOf(background.copy(alpha = 0.4f), background.copy(alpha = 0.94f)))),
+            ) }
             // Så att klockan går att läsa när innehållet rullar förbi.
             Spacer(
                 Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars)
-                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.92f)),
+                    .background(Brush.verticalGradient(0f to background, 0.7f to background.copy(alpha = 0.94f), 1f to background.copy(alpha = 0f))),
             )
         }
     }

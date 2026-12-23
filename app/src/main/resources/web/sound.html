@@ -6,7 +6,8 @@
 <style>
 body { min-height: 100vh; display: flex; flex-direction: column; }
 main { flex: 1; display: grid; place-content: center; justify-items: center; gap: 28px; text-align: center; }
-#level { width: 220px; height: 220px; border-radius: 50%; display: grid; place-items: center; background: radial-gradient(circle, var(--lit) var(--size, 34%), color-mix(in srgb, var(--lit) 22%, transparent) calc(var(--size, 34%) + 1%)); }
+#level { width: 260px; height: 260px; border-radius: 50%; display: grid; place-items: center; background: radial-gradient(circle, var(--lit) var(--size, 42%), color-mix(in srgb, var(--lit) 22%, transparent) calc(var(--size, 42%) + 1%)); }
+#level .art { width: 104px; }
 #toggle { min-height: 60px; padding: 0 36px; border-radius: 30px; font-size: 1.15rem; }
 p { margin: 0; }
 </style>
@@ -14,7 +15,7 @@ p { margin: 0; }
 <body data-server="ljud">
 <header class="bar"><div><h1>Ljudvakt</h1></div></header>
 <main>
-  <div id="level" aria-hidden="true"></div>
+  <div id="level" aria-hidden="true"><div class="art"></div></div>
   <button id="toggle">Lyssna</button>
   <p id="status" class="soft" role="status">Hör vad som händer där telefonen står.</p>
 </main>
@@ -45,7 +46,7 @@ function play(samples) {
   let sum = 0;
   for (let i = 0; i < samples.length; i++) { channel[i] = samples[i] / 32768; sum += channel[i] ** 2; }
   const loud = Math.min(1, Math.sqrt(Math.sqrt(sum / samples.length)) * 1.6);
-  $("level").style.setProperty("--size", 20 + loud * 50 + "%");
+  $("level").style.setProperty("--size", 36 + loud * 34 + "%");
   // Håll en liten buffert mot ryck, men hoppa ikapp om fördröjningen växer.
   if (playAt < audio.currentTime + .05 || playAt > audio.currentTime + 1) playAt = audio.currentTime + .2;
   const source = audio.createBufferSource();

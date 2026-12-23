@@ -6,24 +6,32 @@ import android.os.Build
 import android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,11 +42,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -48,6 +56,7 @@ import app.fickserver.data.Settings
 import app.fickserver.engine.PublicMethod
 import app.fickserver.programs.BadCommandException
 import app.fickserver.programs.Program
+import app.fickserver.programs.Recipe
 import app.fickserver.programs.parseRunCommand
 import app.fickserver.programs.recipes
 import app.fickserver.programs.splitWords
@@ -64,8 +73,24 @@ val programDeep = Color(0xFF5C6A00)
 
 private const val CUSTOM_ABOUT = "En egen avbild. Hur bra den fungerar beror på vad den behöver, så läs det programmet skriver om det inte startar."
 
-val Program.info get() = recipes.firstOrNull { it.id == recipe }
-    .let { ServerInfo(name, it?.summary ?: image, R.drawable.ic_box, programLit, programDeep, it?.about ?: CUSTOM_ABOUT, emptyList()) }
+private class Look(val art: Art, val lit: Color, val deep: Color)
+
+private val looks = mapOf(
+    "terminal" to Look(Arts.terminal, Color(0xFFB9EE6B), Color(0xFF3E6B0B)),
+    "node-red" to Look(Arts.nodes, Color(0xFFFFA48F), Color(0xFFA83A20)),
+    "gitea" to Look(Arts.branch, Color(0xFF8BE0B4), Color(0xFF14704A)),
+    "memos" to Look(Arts.notebook, Color(0xFFFFD66B), Color(0xFF806000)),
+    "ntfy" to Look(Arts.bell, Color(0xFF6FD9DC), Color(0xFF0D7377)),
+    "redis" to Look(Arts.layers, Color(0xFFFF9DB0), Color(0xFFAE2347)),
+    "ssh" to Look(Arts.key, Color(0xFFB9B4FF), Color(0xFF4C42C2)),
+)
+private val customLook = Look(Arts.parcel, programLit, programDeep)
+
+private fun present(name: String, summary: String, about: String, look: Look) = ServerInfo(name, summary, look.art, look.lit, look.deep, about, emptyList())
+
+val Recipe.info get() = present(name, summary, about, looks[id] ?: customLook)
+val Program.info get() = recipes.firstOrNull { it.id == recipe }?.info?.let { present(name, it.summary, it.about, looks[recipe] ?: customLook) }
+    ?: present(name, image, CUSTOM_ABOUT, customLook)
 
 fun shownAddress(program: Program, address: String?) = when {
     program.listensOn == null -> "Ingen port"
@@ -84,29 +109,6 @@ private fun describe(state: ProgramState?, summary: String) = when (state) {
     else -> summary
 }
 
-@Composable
-private fun Page(title: String, insets: PaddingValues, onBack: () -> Unit, content: @Composable () -> Unit) = Column(
-    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(insets).padding(horizontal = 16.dp, vertical = 8.dp),
-    horizontalAlignment = Alignment.CenterHorizontally,
-) {
-    Column(Modifier.widthIn(max = 640.dp).padding(bottom = 24.dp), Arrangement.spacedBy(24.dp)) {
-        RoundButton(R.drawable.ic_back, "Tillbaka", onBack)
-        Text(title, Modifier.padding(start = 4.dp).semantics { heading() }, style = MaterialTheme.typography.displaySmall)
-        content()
-    }
-}
-
-@Composable
-private fun Paragraphs(vararg texts: Pair<String, String>) = Column {
-    texts.forEachIndexed { i, (title, text) ->
-        if (i > 0) RowDivider()
-        Column(Modifier.padding(20.dp, 16.dp), Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
 /** Alla program: de som finns på telefonen, de färdiga recepten och vägen till egna avbilder. */
 @Composable
 fun ProgramsScreen(
@@ -118,28 +120,25 @@ fun ProgramsScreen(
     onBack: () -> Unit,
 ) {
     var adding by rememberSaveable { mutableStateOf(false) }
-    Page("Docker-program", insets, onBack) {
-        Text(
-            "Tusentals program finns som färdiga paket som kallas Docker-avbilder. Appen hämtar dem och kör dem direkt på telefonen, utan rot.",
-            Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodyLarge,
-        )
-        if (programs.isNotEmpty()) Section("På telefonen") {
-            programs.forEachIndexed { i, program ->
-                if (i > 0) RowDivider()
-                ActionRow(program.name, describe(states[program.id], program.info.summary)) { onOpen(program.id) }
-            }
+    Page(
+        insets, onBack,
+        lead = {
+            Intro(
+                Arts.containers, ArtColors.neutral(programLit, programDeep, isSystemInDarkTheme()), "Docker-program",
+                "Tusentals program finns som färdiga paket som kallas Docker-avbilder. Appen hämtar dem och kör dem direkt på telefonen, utan rot.",
+            )
+        },
+    ) {
+        if (programs.isNotEmpty()) Tiles("På telefonen", programs) { program, wide ->
+            val state = states[program.id]
+            ProgramTile(program.id, program.info, describe(state, program.info.summary), wide, state is ProgramState.Running, state is ProgramState.Failed) { onOpen(program.id) }
         }
         val left = recipes.filter { recipe -> programs.none { it.id == recipe.id } }
-        if (left.isNotEmpty()) Section("Börja här") {
-            left.forEachIndexed { i, recipe ->
-                if (i > 0) RowDivider()
-                ActionRow(recipe.name, "${recipe.summary}. ${recipe.download} MB.") { onOpen(recipe.id) }
-            }
-        }
+        if (left.isNotEmpty()) Tiles("Börja här", left) { recipe, wide -> ProgramTile(recipe.id, recipe.info, recipe.summary, wide, false, false, "${recipe.download} MB") { onOpen(recipe.id) } }
         Section("För dig som kan mer") {
-            ActionRow("Lägg till en egen avbild", "Skriv ett namn eller klistra in ett docker run-kommando") { adding = true }
+            ActionRow(R.drawable.ic_add, "Lägg till en egen avbild", "Skriv ett namn eller klistra in ett docker run-kommando") { adding = true }
             RowDivider()
-            ActionRow("Riktig Docker", "Se om din telefon klarar det och hur du gör", onGuide)
+            ActionRow(R.drawable.ic_server, "Riktig Docker", "Se om din telefon klarar det och hur du gör", onClick = onGuide)
         }
         Section("Bra att veta") {
             Paragraphs(
@@ -151,6 +150,48 @@ fun ProgramsScreen(
         }
     }
     if (adding) AddDialog({ adding = false }) { onOpen(it) }
+}
+
+/** Två rutor i bredd, lika höga. En ensam sista ruta fyller hela raden. */
+@Composable
+private fun <T> Tiles(title: String, items: List<T>, tile: @Composable (T, wide: Boolean) -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Heading(title)
+    items.chunked(2).forEach { pair ->
+        Row(Modifier.height(IntrinsicSize.Max), Arrangement.spacedBy(12.dp)) {
+            pair.forEach { Box(Modifier.weight(1f).fillMaxHeight(), propagateMinConstraints = true) { tile(it, pair.size == 1) } }
+        }
+    }
+}
+
+@Composable
+private fun ProgramTile(id: String, info: ServerInfo, text: String, wide: Boolean, running: Boolean, failed: Boolean, size: String? = null, onOpen: () -> Unit) {
+    val touch = remember { MutableInteractionSource() }
+    val soft = MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        onOpen, Modifier.pressable(touch), shape = cardShape, color = if (running) info.lit else MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = if (running) Ink else MaterialTheme.colorScheme.onSurface, interactionSource = touch,
+    ) {
+        val words = @Composable {
+            TileName(info.name)
+            Text(
+                text, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                color = if (running) Ink else if (failed) MaterialTheme.colorScheme.error else soft,
+            )
+        }
+        val megabytes = @Composable { if (size != null) Text(size, style = MaterialTheme.typography.labelSmall, color = soft) }
+        if (wide) Row(Modifier.padding(16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+            ArtView(info.art, artColors(info, running), 60.dp, LocalSharedArt.current(id))
+            Column(Modifier.weight(1f)) { words() }
+            megabytes()
+        } else Column(Modifier.padding(16.dp)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                ArtView(info.art, artColors(info, running), 60.dp, LocalSharedArt.current(id))
+                megabytes()
+            }
+            Spacer(Modifier.height(14.dp))
+            words()
+        }
+    }
 }
 
 @Composable
@@ -180,7 +221,7 @@ private fun AddDialog(onDismiss: () -> Unit, onAdded: (String) -> Unit) {
                 if (run.ignored.isEmpty()) "" else "\n\nDet här går inte på en telefon och hoppas över: ${run.ignored.joinToString(", ")}.",
             valid = { it[0].isBlank() || it[0].toIntOrNull() in 1..65535 }, saveLabel = "Hämta och starta",
             extra = {
-                SwitchRow("Har en webbsida", "Appens kod skyddar den. Stäng av för till exempel databaser och spelservrar.", web) { web = it }
+                SwitchRow(null, "Har en webbsida", "Appens kod skyddar den. Stäng av för till exempel databaser och spelservrar.", web) { web = it }
             },
             onDismiss = onDismiss,
         ) { (port) -> askNotifications { onAdded(manager.add(run, port.toIntOrNull(), web)) } }
@@ -223,16 +264,13 @@ fun ProgramScreen(
     var edit by rememberSaveable { mutableStateOf<Edit?>(null) }
     val start = rememberStarter()
     val running = state is ProgramState.Running
-    val info = program?.info ?: ServerInfo(recipe!!.name, recipe.summary, R.drawable.ic_box, programLit, programDeep, recipe.about, emptyList())
+    val info = program?.info ?: recipe!!.info
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(insets).padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Column(Modifier.widthIn(max = 640.dp).padding(bottom = 24.dp), Arrangement.spacedBy(24.dp)) {
-            RoundButton(R.drawable.ic_back, "Tillbaka", onBack)
+    Page(
+        insets, onBack,
+        lead = {
             Hero(
-                info, running, state is ProgramState.Installing || state is ProgramState.Starting, (state as? ProgramState.Failed)?.message, heroModifier,
+                id, info, running, state is ProgramState.Installing || state is ProgramState.Starting, (state as? ProgramState.Failed)?.message, heroModifier,
                 { start { if (program == null) manager.add(recipe!!) else manager.toggle(id) } },
                 when {
                     running -> "Stoppa"
@@ -241,24 +279,31 @@ fun ProgramScreen(
                     id in installed -> "Starta"
                     else -> "Hämta och starta" + recipe?.let { ", ${it.download} MB" }.orEmpty()
                 },
+                progress = { if (state is ProgramState.Installing) Progress(state, info.lit) },
             ) {
                 if (program?.listensOn != null) Connection(
                     shownAddress(program, addresses.local), { "${program.scheme}://$it:${program.port}" }, addresses.local, program.password,
                     if (program.scheme == "ssh") "root" else null, accessText(program), browser = program.web,
                 ) else Text("Programmet arbetar utan att öppna någon port.", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyLarge)
             }
-            if (state is ProgramState.Installing) Progress(state)
+        },
+    ) {
             if (recipe != null) Section("Det här kan du göra") {
-                Column(Modifier.padding(20.dp), Arrangement.spacedBy(12.dp)) {
-                    recipe.uses.forEach { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                Column(Modifier.padding(20.dp, 14.dp), Arrangement.spacedBy(14.dp)) {
+                    recipe.uses.forEach {
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Box(Modifier.size(26.dp).clip(CircleShape).background(info.lit), Alignment.Center) { AppIcon(R.drawable.ic_check, Modifier.size(17.dp), Ink) }
+                            Text(it, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
                     recipe.login?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
-            if (program == null) return@Column
+            if (program == null) return@Page
             if (output.isNotEmpty() && (state is ProgramState.Failed || state is ProgramState.Starting)) Output(output)
             if (program.listensOn != null) PublicSection(
                 PublicTarget(
-                    running, program.publicBy, public, program.password, addresses.tailscale,
+                    info, running, program.publicBy, public, program.password, addresses.tailscale,
                     PublicMethod.entries.filter { program.web || !it.webOnly }, { "${program.scheme}://$it:${program.port}" },
                     when {
                         program.password != null || program.web && !program.mayBeOpen -> accessNote(false, program.password)
@@ -272,52 +317,56 @@ fun ProgramScreen(
                 val locked = program.publicBy != null && !program.mayBeOpen
                 if (program.web) {
                     SwitchRow(
-                        "Kräv kod", if (locked) "Behövs så länge programmet nås från internet" else if (program.password == null) (if (program.mayBeOpen) "Bara programmets egna konton skyddar" else "Alla på nätverket släpps in") else "Bara den som har koden släpps in",
+                        R.drawable.ic_lock, "Kräv kod", if (locked) "Behövs så länge programmet nås från internet" else if (program.password == null) (if (program.mayBeOpen) "Bara programmets egna konton skyddar" else "Alla på nätverket släpps in") else "Bara den som har koden släpps in",
                         program.password != null, enabled = !locked,
                     ) { on -> manager.configure(id) { it.copy(password = if (!on) null else if (it.publicBy == null) Settings.newCode() else Settings.newStrongCode()) } }
                     RowDivider()
                 }
                 if (program.password != null) {
-                    ActionRow("Kod", spaced(program.password)) { edit = Edit.CODE }
+                    ActionRow(R.drawable.ic_code, "Kod", spaced(program.password)) { edit = Edit.CODE }
                     RowDivider()
                 }
-                SwitchRow("Starta med telefonen", "Programmet startar själv efter en omstart", program.autoStart) { on -> manager.configure(id) { it.copy(autoStart = on) } }
+                SwitchRow(R.drawable.ic_restart, "Starta med telefonen", "Programmet startar själv efter en omstart", program.autoStart) { on -> manager.configure(id) { it.copy(autoStart = on) } }
                 if (program.web || recipe != null) {
                     RowDivider()
-                    ActionRow("Port", "${program.port}. Ändra bara om numret redan används.") { edit = Edit.PORT }
+                    ActionRow(R.drawable.ic_port, "Port", "${program.port}. Ändra bara om numret redan används.") { edit = Edit.PORT }
                 }
                 if (recipe == null) {
                     RowDivider()
-                    ActionRow("Port inuti avbilden", program.innerPort?.toString() ?: "Ingen") { edit = Edit.INNER_PORT }
+                    ActionRow(R.drawable.ic_port, "Port inuti avbilden", program.innerPort?.toString() ?: "Ingen") { edit = Edit.INNER_PORT }
                     RowDivider()
-                    ActionRow("Kommando", program.command.joinToString(" ").ifEmpty { "Avbildens eget" }) { edit = Edit.COMMAND }
+                    ActionRow(R.drawable.ic_command, "Kommando", program.command.joinToString(" ").ifEmpty { "Avbildens eget" }) { edit = Edit.COMMAND }
                 }
                 RowDivider()
-                ActionRow("Miljövariabler", program.env.keys.joinToString().ifEmpty { "Inga egna" }) { edit = Edit.ENV }
+                ActionRow(R.drawable.ic_sliders, "Miljövariabler", program.env.keys.joinToString().ifEmpty { "Inga egna" }) { edit = Edit.ENV }
             }
             if (id in installed) {
                 Section("Underhåll") {
-                    ActionRow("Kör ett kommando", "Till exempel ls /telefon, i samma miljö som programmet") { edit = Edit.RUN }
+                    ActionRow(R.drawable.ic_command, "Kör ett kommando", "Till exempel ls /telefon, i samma miljö som programmet") { edit = Edit.RUN }
                     RowDivider()
-                    ActionRow("Hämta senaste versionen", "Dina sparade data ligger kvar") { manager.install(id) }
+                    ActionRow(R.drawable.ic_download, "Hämta senaste versionen", "Dina sparade data ligger kvar") { manager.install(id) }
                     RowDivider()
                     val size by produceState<Long?>(null, state) { value = withContext(Dispatchers.IO) { manager.size(id) } }
-                    ActionRow("Ta bort", size?.let { "Frigör ${megabytes(it)}. Sparade data försvinner." } ?: "Sparade data försvinner.") { edit = Edit.REMOVE }
+                    ActionRow(R.drawable.ic_trash, "Ta bort", size?.let { "Frigör ${megabytes(it)}. Sparade data försvinner." } ?: "Sparade data försvinner.", danger = true) { edit = Edit.REMOVE }
                 }
             } else if (state !is ProgramState.Installing) Section("Underhåll") {
-                ActionRow("Ta bort", "Programmet försvinner ur listan") { edit = Edit.REMOVE }
+                ActionRow(R.drawable.ic_trash, "Ta bort", "Programmet försvinner ur listan", danger = true) { edit = Edit.REMOVE }
             }
-            if (activity.lines.isNotEmpty()) Events(activity)
+            if (activity.lines.isNotEmpty()) Events(activity, info.lit)
             if (output.isNotEmpty() && running) Output(output)
-        }
     }
     if (program != null) edit?.let { Edits(it, program, { edit = null }, onBack) }
 }
 
 @Composable
-private fun Progress(state: ProgramState.Installing) = Column(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(8.dp)) {
-    Text(state.step, style = MaterialTheme.typography.titleSmall)
-    if (state.progress != null) LinearProgressIndicator({ state.progress }, Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth())
+private fun Progress(state: ProgramState.Installing, color: Color) = Column(Modifier.padding(top = 20.dp), Arrangement.spacedBy(10.dp)) {
+    Text(state.step, style = MaterialTheme.typography.titleMedium)
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    val bar = Modifier.fillMaxWidth().height(14.dp).clip(CircleShape)
+    if (state.progress == null) LinearProgressIndicator(bar, color, track) else {
+        val part by animateFloatAsState(state.progress, label = "hämtat")
+        LinearProgressIndicator({ part }, bar, color, track, gapSize = 0.dp, drawStopIndicator = {})
+    }
     Text("Du kan stänga appen under tiden.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
@@ -360,13 +409,11 @@ private fun Edits(edit: Edit, program: Program, onDismiss: () -> Unit, onRemoved
             valid = { it[0].lines().all { line -> line.isBlank() || line.indexOf('=') > 0 } }, onDismiss = onDismiss,
         ) { (text) -> change { it.copy(env = text.lines().filter(String::isNotBlank).associate { line -> line.substringBefore('=').trim() to line.substringAfter('=') }) } }
         Edit.RUN -> RunDialog(program, onDismiss)
-        Edit.REMOVE -> AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("Ta bort ${program.name}?", style = MaterialTheme.typography.headlineSmall) },
-            text = { Text("Programmet och allt det har sparat raderas från telefonen. Det går inte att ångra.", style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = { Button({ onDismiss(); onRemoved(); manager.remove(program.id) }) { Text("Ta bort") } },
-            dismissButton = { TextButton(onDismiss) { Text("Avbryt") } },
-        )
+        Edit.REMOVE -> Sheet(onDismiss) { close ->
+            SheetTitle("Ta bort ${program.name}?")
+            Text("Programmet och allt det har sparat raderas från telefonen. Det går inte att ångra.", style = MaterialTheme.typography.bodyMedium)
+            SheetButtons("Ta bort", { onDismiss(); onRemoved(); manager.remove(program.id) }, "Avbryt", close, danger = true)
+        }
     }
 }
 
@@ -406,11 +453,15 @@ fun DockerGuide(insets: PaddingValues, onPrograms: () -> Unit, onBack: () -> Uni
     val context = LocalContext.current
     val terminal = remember { context.terminalApp() }
     val virtual = remember { context.packageManager.hasSystemFeature("android.software.virtualization_framework") }
-    Page("Riktig Docker", insets, onBack) {
-        Text(
-            "Docker kör program i avskilda containrar. Det kräver delar av Linux som Android stänger av för vanliga appar, så det går inte på alla telefoner.",
-            Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodyLarge,
-        )
+    Page(
+        insets, onBack,
+        lead = {
+            Intro(
+                Arts.containerPhone, ArtColors.neutral(programLit, programDeep, isSystemInDarkTheme()), "Riktig Docker",
+                "Docker kör program i avskilda containrar. Det kräver delar av Linux som Android stänger av för vanliga appar, så det går inte på alla telefoner.",
+            )
+        },
+    ) {
         Section("Din telefon") {
             Column(Modifier.padding(20.dp), Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -431,23 +482,21 @@ fun DockerGuide(insets: PaddingValues, onPrograms: () -> Unit, onBack: () -> Uni
                 )
             }
             RowDivider()
-            if (terminal != null) ActionRow("Öppna terminalen") { runCatching { context.startActivity(terminal) } }
-            else if (virtual) ActionRow("Öppna utvecklarinställningarna", "Syns först när de är påslagna, se punkt 1") {
+            if (terminal != null) ActionRow(R.drawable.ic_command, "Öppna terminalen") { runCatching { context.startActivity(terminal) } }
+            else if (virtual) ActionRow(R.drawable.ic_sliders, "Öppna utvecklarinställningarna", "Syns först när de är påslagna, se punkt 1") {
                 runCatching { context.startActivity(Intent(ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-            } else ActionRow("Visa Docker-programmen", onClick = onPrograms)
+            } else ActionRow(R.drawable.ic_server, "Visa Docker-programmen", onClick = onPrograms)
         }
         Section("Docker i Androids Linux-terminal") {
             Steps(
                 listOf(
                     "Öppna Inställningar, Om telefonen, och tryck sju gånger på versionsnumret. Då syns utvecklarinställningarna.",
                     "Slå på Linux-utvecklingsmiljön där. Appen Terminal dyker upp. Den hämtar ett helt Debian på ungefär 600 MB.",
-                    "Skriv: curl -fsSL https://get.docker.com | sudo sh",
-                    "Prova med: sudo docker run hello-world",
+                    "Installera Docker genom att skriva:\ncurl -fsSL https://get.docker.com | sudo sh",
+                    "Prova att det fungerar:\nsudo docker run hello-world",
                     "Tillåt porten när terminalen frågar. Då når du den från telefonen på 127.0.0.1.",
                 ),
             )
-            RowDivider()
-            ActionRow("Kopiera kommandot i punkt 3", onClick = rememberCopy("curl -fsSL https://get.docker.com | sudo sh"))
             RowDivider()
             Paragraphs(
                 "Vilka telefoner?" to "Pixel med Android 16, och en del andra. De flesta telefoner med Snapdragon saknar stödet.",
@@ -462,9 +511,9 @@ fun DockerGuide(insets: PaddingValues, onPrograms: () -> Unit, onBack: () -> Uni
                 "Docker-programmen i appen" to "Samma avbilder, men utan avskilda containrar, egna nätverk och Compose. Räcker långt för att prova och för små tjänster.",
             )
             RowDivider()
-            ActionRow("Visa Docker-programmen", onClick = onPrograms)
+            ActionRow(R.drawable.ic_server, "Visa Docker-programmen", onClick = onPrograms)
             RowDivider()
-            ActionRow("Dockers egen introduktion", "docs.docker.com, på engelska") {
+            ActionRow(R.drawable.ic_open, "Dockers egen introduktion", "docs.docker.com, på engelska") {
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, "https://docs.docker.com/get-started/".toUri())) }
             }
         }

@@ -118,7 +118,9 @@ internal fun startHttp(
     }
 }
 
-internal val publicAssets = setOf("style.css", "font-400.woff2", "font-700.woff2")
+/** Det som inloggningssidan behöver, och som därför visas utan kod. */
+internal val publicAssets = setOf("style.css", "font-400.woff2", "font-700.woff2", "bild-docker.svg") +
+    ServerType.entries.filter { it.isWeb }.map { "bild-${it.id}.svg" }
 
 /** Den som faktiskt anslöt. Går inte att förfalska, så spärrar ska bygga på den här. */
 internal val ApplicationCall.peer: String get() = request.origin.remoteAddress
@@ -143,6 +145,7 @@ internal fun contentTypeOf(name: String): ContentType {
         "m4a" -> ContentType("audio", "mp4")
         "opus" -> ContentType("audio", "ogg")
         "js", "mjs" -> ContentType("text", "javascript")
+        "svg" -> ContentType("image", "svg+xml")
         "woff2" -> ContentType("font", "woff2")
         else -> ContentType.defaultForFilePath(name)
     }

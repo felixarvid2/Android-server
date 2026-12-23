@@ -5,9 +5,15 @@
 <link rel="icon" href="data:,"><link rel="stylesheet" href="/_fickserver/style.css">
 <style>
 dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 45%), 1fr)); gap: 12px; margin: 0; }
-dl div { padding: 16px 18px; border-radius: 18px; background: var(--surface); }
+dl > div { padding: 18px 20px; border-radius: 26px; background: var(--surface); }
 dt { color: var(--soft); font-size: .95rem; }
-dd { margin: 2px 0 0; font-size: 1.6rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
+dd { margin: 2px 0 0; font-size: 1.7rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
+dl > .wide { grid-column: span 2; }
+/* Två spalter: den sista fyller raden om den annars skulle stå ensam. */
+@media (max-width: 639px) { dl > div:not(.wide):last-child:nth-child(odd) { grid-column: span 2; } }
+.meter { height: 14px; margin-top: 14px; border-radius: 7px; overflow: hidden; background: var(--line); }
+.meter i { display: block; height: 100%; min-width: 14px; border-radius: 7px; background: var(--lit); transition: width .4s; }
+.meter.low i { background: #ff7a66; }
 </style>
 </head>
 <body data-server="status">
@@ -37,8 +43,16 @@ async function load() {
     const answer = await send("GET", "/api/status");
     if (answer.status === 401) return location.reload();
     const data = await answer.json();
-    $("values").replaceChildren(...Object.entries(data).filter(([key]) => known[key]).map(([key, value]) =>
-      el("div", {}, el("dt", { textContent: known[key][0] }), el("dd", { textContent: known[key][1](value) }))));
+    $("values").replaceChildren(...Object.entries(data).filter(([key]) => known[key]).map(([key, value]) => {
+      const box = el("div", {}, el("dt", { textContent: known[key][0] }), el("dd", { textContent: known[key][1](value) }));
+      // Batteri och lagring visas också som en stapel.
+      const part = key === "batteri" ? value / 100 : key === "ledig_lagring" && data.total_lagring ? value / data.total_lagring : null;
+      if (part !== null) {
+        const fill = el("i"); fill.style.width = Math.min(100, part * 100) + "%";
+        box.className = "wide"; box.append(el("div", { className: "meter" + (part < .15 ? " low" : "") }, fill));
+      }
+      return box;
+    }));
     fail("");
   } catch { fail(gone); }
 }
