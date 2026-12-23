@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.fickserver.R
@@ -115,7 +116,7 @@ fun SwitchFace(checked: Boolean, busy: Boolean = false, enabled: Boolean = true,
     val top by animateColorAsState(if (checked || busy) knob else if (dark) MaterialTheme.colorScheme.onSurfaceVariant else Color.White, label = "knoppfärg")
     val mark by animateColorAsState(if (checked || busy) track else if (dark) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.outline, label = "märke")
     Box(Modifier.alpha(if (enabled) 1f else 0.45f).size(54.dp, 33.dp).clip(CircleShape).background(color), Alignment.CenterStart) {
-        Box(Modifier.offset(at).size(27.dp).clip(CircleShape).background(top), Alignment.Center) {
+        Box(Modifier.offset { IntOffset(at.roundToPx(), 0) }.size(27.dp).clip(CircleShape).background(top), Alignment.Center) {
             if (busy) CircularProgressIndicator(Modifier.size(17.dp), mark, 2.5.dp)
             else if (power) AppIcon(R.drawable.ic_power, Modifier.size(17.dp), mark)
         }

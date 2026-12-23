@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -20,10 +22,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
+import app.fickserver.R
+import app.fickserver.engine.Activity
+import app.fickserver.engine.LogLine
 import app.fickserver.engine.PublicMethod
 import app.fickserver.engine.ServerConfig
 import app.fickserver.engine.ServerType
@@ -37,6 +43,7 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -45,7 +52,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 
 /** Ritar skärmarna i ljust och mörkt läge till app/build/skarmbilder, så att utseendet går att granska utan telefon. */
 @RunWith(RobolectricTestRunner::class)
@@ -202,6 +208,25 @@ class ScreensTest {
                 "Egen server", listOf(Field("Adress", "exempel.se"), Field("SSH-port", "22", number = true), Field("Lösenord, eller tomt för nyckel", "hemligt", secret = true)),
                 "För dig som har en server på internet.", { false }, "Anslut", {}, {}, {},
             )
+        }
+    }
+
+    @Test fun handelser() = shoot("handelser", "h500dp") {
+        val now = 1_798_000_000_000
+        Column(Modifier.padding(16.dp)) {
+            Events(
+                Activity(listOf(
+                    LogLine(now, "192.168.1.31", "hämtade Semester/IMG_2041.jpg"), LogLine(now - 60_000, "192.168.1.31", "loggade in"),
+                    LogLine(now - 400_000, "127.0.0.1", "öppnade sidan"), LogLine(now - 900_000, "192.168.1.7", "skrev fel kod"),
+                )), ServerType.FILES.info.lit,
+            )
+        }
+    }
+
+    @Test fun ikoner() = shoot("ikoner", "h300dp") {
+        Row(Modifier.background(Color(0xFF335577)).padding(16.dp), Arrangement.spacedBy(16.dp)) {
+            listOf(96.dp, 48.dp, 24.dp).forEach { Icon(painterResource(R.drawable.ic_notification), null, Modifier.size(it), Color.White) }
+            Icon(painterResource(R.drawable.ic_launcher_mono), null, Modifier.size(108.dp).background(Color(0xFF224466)), Color.White)
         }
     }
 }

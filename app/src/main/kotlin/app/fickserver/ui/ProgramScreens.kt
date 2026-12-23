@@ -352,7 +352,7 @@ fun ProgramScreen(
             } else if (state !is ProgramState.Installing) Section("Underhåll") {
                 ActionRow(R.drawable.ic_trash, "Ta bort", "Programmet försvinner ur listan", danger = true) { edit = Edit.REMOVE }
             }
-            if (activity.lines.isNotEmpty()) Events(activity)
+            if (activity.lines.isNotEmpty()) Events(activity, info.lit)
             if (output.isNotEmpty() && running) Output(output)
     }
     if (program != null) edit?.let { Edits(it, program, { edit = null }, onBack) }

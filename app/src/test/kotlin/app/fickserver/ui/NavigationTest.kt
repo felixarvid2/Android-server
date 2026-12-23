@@ -4,12 +4,15 @@ import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import org.junit.Rule
 import org.junit.Test
@@ -59,5 +62,19 @@ class NavigationTest {
         compose.waitForIdle()
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
         compose.onNodeWithText("nykod77", substring = true).assertExists()
+    }
+
+    @Test fun egenAvbildITvaSteg() {
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Docker-program"))
+        compose.onNodeWithText("Docker-program").performClick()
+        compose.onNodeWithText("Lägg till en egen avbild").performScrollTo().performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("docker run -p 8080:80 nginx")
+        compose.onNodeWithText("Fortsätt").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Port inuti avbilden").assertExists()
+        compose.onNode(hasSetTextAction() and hasText("80")).assertExists()
+        compose.onNodeWithText("Avbryt").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Hämta och starta").assertDoesNotExist()
     }
 }

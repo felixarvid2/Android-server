@@ -139,7 +139,7 @@ fun DetailScreen(
             { servers.publish(type, it) }, { servers.retryPublish(type) },
         )
         Options(type, config, configure) { dialog = it }
-        AnimatedVisibility(activity.lines.isNotEmpty()) { Events(activity) }
+        AnimatedVisibility(activity.lines.isNotEmpty()) { Events(activity, type.info.lit) }
     }
 
     when (dialog) {
@@ -446,13 +446,27 @@ private fun Options(
 }
 
 @Composable
-fun Events(activity: Activity) = Section("Senaste händelser") {
+fun Events(activity: Activity, lit: Color) = Section("Senaste händelser") {
     val time = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
-    Column(Modifier.padding(20.dp), Arrangement.spacedBy(10.dp)) {
-        activity.lines.take(12).forEach { line ->
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(time.format(Date(line.time)), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("${if (line.client == "127.0.0.1") "Den här telefonen" else line.client} ${line.text}", style = MaterialTheme.typography.bodyMedium)
+    val rail = MaterialTheme.colorScheme.outlineVariant
+    Column(Modifier.padding(20.dp, 10.dp).animateContentSize()) {
+        val lines = activity.lines.take(12)
+        lines.forEachIndexed { i, line ->
+            Row(
+                // Den senaste lyser i serverns färg, och en linje binder ihop den med det som hände innan.
+                Modifier.fillMaxWidth().drawBehind {
+                    val center = Offset(7.dp.toPx(), 21.dp.toPx())
+                    if (i > 0) drawLine(rail, Offset(center.x, 0f), center, 2.dp.toPx())
+                    if (i < lines.lastIndex) drawLine(rail, center, Offset(center.x, size.height), 2.dp.toPx())
+                    drawCircle(if (i == 0) lit else rail, (if (i == 0) 7 else 4).dp.toPx(), center)
+                }.padding(start = 28.dp, top = 10.dp, bottom = 10.dp),
+                Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "${if (line.client == "127.0.0.1") "Den här telefonen" else line.client} ${line.text}", Modifier.weight(1f),
+                    style = if (i == 0) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
+                )
+                Text(time.format(Date(line.time)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

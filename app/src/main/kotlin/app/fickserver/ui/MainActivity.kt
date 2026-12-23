@@ -151,7 +151,7 @@ private fun Main() {
             // Så att klockan går att läsa när innehållet rullar förbi.
             Spacer(
                 Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars)
-                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.92f)),
+                    .background(Brush.verticalGradient(0f to background, 0.7f to background.copy(alpha = 0.94f), 1f to background.copy(alpha = 0f))),
             )
         }
     }

@@ -1,8 +1,5 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <group android:scaleX="0.8" android:scaleY="0.8" android:translateX="10.8" android:translateY="8.6">
-        <path android:strokeColor="#FFFFFF" android:strokeWidth="4" android:strokeLineCap="round" android:pathData="M39,55v-28a5,5 0,0 1,5 -5h20a5,5 0,0 1,5 5v28" />
-        <path android:fillColor="#FFFFFF" android:pathData="M46.4,29.5h15.2a2.4,2.4 0,0 1,2.4 2.4v3.2a2.4,2.4 0,0 1,-2.4 2.4h-15.2a2.4,2.4 0,0 1,-2.4 -2.4v-3.2a2.4,2.4 0,0 1,2.4 -2.4z" />
-        <path android:fillColor="#FFFFFF" android:pathData="M46.4,41h15.2a2.4,2.4 0,0 1,2.4 2.4v3.2a2.4,2.4 0,0 1,-2.4 2.4h-15.2a2.4,2.4 0,0 1,-2.4 -2.4v-3.2a2.4,2.4 0,0 1,2.4 -2.4z" />
-        <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M24,59h60l-1.6,24.5a2.5,2.5 0,0 1,-1.6 2.2L55,95.5a3,3 0,0 1,-2 0L27.2,85.7a2.5,2.5 0,0 1,-1.6 -2.2zM30,66.5h48v3h-48z" />
+    <group android:scaleX="2.4" android:scaleY="2.4" android:translateX="25.2" android:translateY="25.2">
+        <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M8,1h8a2.8,2.8 0,0 1,2.8 2.8v16.4a2.8,2.8 0,0 1,-2.8 2.8h-8a2.8,2.8 0,0 1,-2.8 -2.8v-16.4a2.8,2.8 0,0 1,2.8 -2.8zM8.6,4h6.8a0.8,0.8 0,0 1,0.8 0.8v2.4a0.8,0.8 0,0 1,-0.8 0.8h-6.8a0.8,0.8 0,0 1,-0.8 -0.8v-2.4a0.8,0.8 0,0 1,0.8 -0.8zM9.2,5.2h1.6v1.6h-1.6zM8.6,10h6.8a0.8,0.8 0,0 1,0.8 0.8v2.4a0.8,0.8 0,0 1,-0.8 0.8h-6.8a0.8,0.8 0,0 1,-0.8 -0.8v-2.4a0.8,0.8 0,0 1,0.8 -0.8zM9.2,11.2h1.6v1.6h-1.6zM8.6,16h6.8a0.8,0.8 0,0 1,0.8 0.8v2.4a0.8,0.8 0,0 1,-0.8 0.8h-6.8a0.8,0.8 0,0 1,-0.8 -0.8v-2.4a0.8,0.8 0,0 1,0.8 -0.8zM9.2,17.2h1.6v1.6h-1.6z" />
     </group>
 </vector>
