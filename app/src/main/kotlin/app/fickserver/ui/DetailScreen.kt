@@ -1,5 +1,7 @@
 package app.fickserver.ui
 
+import androidx.core.app.NotificationManagerCompat
+import android.provider.Settings as AndroidSettings
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -32,6 +35,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +64,7 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -89,7 +94,7 @@ import java.util.Date
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class Dialog { CODE, PORT, PAGE }
+private enum class Dialog { CODE, PORT, PAGE, TIMER }
 
 @Composable
 fun DetailScreen(
@@ -106,6 +111,7 @@ fun DetailScreen(
     val context = LocalContext.current
     val servers = context.app.servers
     val activity by servers.log(type).activity.collectAsStateWithLifecycle()
+    val stopTimes by servers.stopTimes.collectAsStateWithLifecycle()
     var dialog by rememberSaveable { mutableStateOf<Dialog?>(null) }
     val configure = { change: (ServerConfig) -> ServerConfig -> servers.configure(type, change) }
 
@@ -138,7 +144,7 @@ fun DetailScreen(
             ),
             { servers.publish(type, it) }, { servers.retryPublish(type) },
         )
-        Options(type, config, configure) { dialog = it }
+        Options(type, config, stopTimes[type], configure) { dialog = it }
         AnimatedVisibility(activity.lines.isNotEmpty()) { Events(activity, type.info.lit) }
     }
 
@@ -162,7 +168,44 @@ fun DetailScreen(
             "Visas så länge mappen saknar en egen index.html.", onDismiss = { dialog = null },
         ) { values -> configure { it.copy(title = values[0].trim(), text = values[1].trim()) } }
 
+        Dialog.TIMER -> Sheet({ dialog = null }) { close ->
+            TimerContent(config.stopAfter) { minutes ->
+                configure { it.copy(stopAfter = minutes) }
+                close()
+            }
+        }
+
         null -> Unit
+    }
+}
+
+private fun duration(minutes: Int) = when {
+    minutes < 60 -> "$minutes minuter"
+    minutes == 60 -> "1 timme"
+    else -> "${minutes / 60} timmar"
+}
+
+@Composable
+internal fun TimerContent(current: Int?, onPick: (Int?) -> Unit) {
+    SheetTitle("Stäng av automatiskt")
+    Text(
+        "Bra om du bara ska dela något en stund. Tiden räknas från att servern startas, varje gång.",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Column {
+            listOf(null, 30, 60, 4 * 60, 12 * 60).forEachIndexed { i, minutes ->
+                if (i > 0) HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                val chosen = minutes == current
+                Row(
+                    Modifier.fillMaxWidth().selectable(chosen, role = Role.RadioButton) { onPick(minutes) }.heightIn(min = 60.dp).padding(horizontal = 20.dp),
+                    Arrangement.SpaceBetween, Alignment.CenterVertically,
+                ) {
+                    Text(if (minutes == null) "Aldrig" else "Efter ${duration(minutes)}", style = MaterialTheme.typography.titleMedium)
+                    if (chosen) AppIcon(R.drawable.ic_check, tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
     }
 }
 
@@ -342,7 +385,7 @@ private fun Content(type: ServerType, config: ServerConfig, configure: ((ServerC
             ActionRow(R.drawable.ic_edit, "Skriv din sida", config.title.ifBlank { "Rubrik och text, ingen kod behövs" }, onClick = onEditPage)
             RowDivider()
         }
-        ActionRow(R.drawable.ic_add_file, "Lägg till filer", "Kopierar filer till mappen som delas") {
+        ActionRow(R.drawable.ic_add_file, "Lägg till filer", if (type == ServerType.WEBSITE) "HTML, bilder eller hela sidan som en zip-fil" else "Kopierar filer till mappen som delas") {
             pickFiles.launch(arrayOf("*/*"))
         }
         RowDivider()
@@ -403,6 +446,7 @@ fun Steps(steps: List<String>, modifier: Modifier = Modifier.padding(20.dp, 16.d
 private fun Options(
     type: ServerType,
     config: ServerConfig,
+    stopAt: Long?,
     configure: ((ServerConfig) -> ServerConfig) -> Unit,
     show: (Dialog) -> Unit,
 ) = Section("Inställningar") {
@@ -421,17 +465,36 @@ private fun Options(
         RowDivider()
         ActionRow(R.drawable.ic_code, "Kod", spaced(config.password)) { show(Dialog.CODE) }
     }
-    if (type.canReceiveFiles) {
+    if (type == ServerType.FILES) {
+        RowDivider()
+        SwitchRow(
+            R.drawable.ic_inbox, "Bara inlämning", "Andra kan lämna filer men inte se vad som finns", config.onlyReceive,
+        ) { on -> configure { it.copy(onlyReceive = on, allowUpload = on || it.allowUpload) } }
+    }
+    if (type.canReceiveFiles && !config.onlyReceive) {
         RowDivider()
         SwitchRow(R.drawable.ic_upload, "Tillåt uppladdning", "Andra kan skicka filer till telefonen", config.allowUpload) { on -> configure { it.copy(allowUpload = on) } }
         RowDivider()
         SwitchRow(
-            R.drawable.ic_trash, "Tillåt borttagning",
-            if (type != ServerType.FILES) "Andra kan ta bort, byta namn på och ersätta filer" else "Andra kan ta bort filer för gott",
+            R.drawable.ic_trash, "Tillåt ändringar",
+            if (type != ServerType.FILES) "Andra kan ta bort, byta namn på och ersätta filer" else "Andra kan ta bort, byta namn på och flytta filer",
             config.allowDelete,
         ) { on -> configure { it.copy(allowDelete = on) } }
     }
+    if (type == ServerType.MEDIA) {
+        RowDivider()
+        SwitchRow(
+            R.drawable.ic_tv, "Visa på tv",
+            if (config.publicBy == null) "Tv-apparater på samma wifi hittar bilderna, utan kod" else "Pausat så länge servern nås från internet", config.tv,
+        ) { on -> configure { it.copy(tv = on) } }
+    }
+    if (type == ServerType.STATUS) {
+        RowDivider()
+        SwitchRow(R.drawable.ic_sliders, "Fjärrkontroll", "Ring telefonen, tänd ficklampan och läs upp text från sidan", config.remote) { on -> configure { it.copy(remote = on) } }
+    }
     if (type == ServerType.CAMERA) {
+        RowDivider()
+        SwitchRow(R.drawable.ic_motion, "Rörelsevakt", "Sparar en bild när något rör sig", config.motion) { on -> configure { it.copy(motion = on) } }
         RowDivider()
         SwitchRow(R.drawable.ic_flip, "Använd frontkameran", "Kameran på skärmens sida", config.frontCamera) { on -> configure { it.copy(frontCamera = on) } }
         RowDivider()
@@ -441,6 +504,24 @@ private fun Options(
         RowDivider()
         SwitchRow(R.drawable.ic_restart, "Starta med telefonen", "Servern startar själv efter en omstart", config.autoStart) { on -> configure { it.copy(autoStart = on) } }
     }
+    RowDivider()
+    val context = LocalContext.current
+    SwitchRow(R.drawable.ic_bell, "Säg till när något händer", "En notis när någon ansluter eller gör något", config.notify) { on ->
+        configure { it.copy(notify = on) }
+        // Har användaren sagt nej till notiser går det bara att ändra i telefonens inställningar.
+        if (on && !NotificationManagerCompat.from(context).areNotificationsEnabled()) runCatching {
+            context.startActivity(Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName))
+        }
+    }
+    RowDivider()
+    ActionRow(
+        R.drawable.ic_timer, "Stäng av automatiskt",
+        when {
+            stopAt != null -> "Klockan ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(stopAt))}"
+            config.stopAfter != null -> "Efter ${duration(config.stopAfter)}"
+            else -> "Servern är igång tills du stoppar den"
+        },
+    ) { show(Dialog.TIMER) }
     RowDivider()
     ActionRow(R.drawable.ic_port, "Port", "${config.port}. Ändra bara om numret redan används.") { show(Dialog.PORT) }
 }

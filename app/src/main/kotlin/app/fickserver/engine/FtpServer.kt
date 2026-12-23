@@ -1,29 +1,31 @@
 package app.fickserver.engine
 
-import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.io.InputStreamReader
-import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
-private const val MAX_CLIENTS = 20
+private const val MAX_CLIENTS = 40
+
+/** Så många får en enda enhet ta upp, för annars kan den stänga ute alla andra. */
+private const val MAX_PER_ADDRESS = 15
+private const val MAX_LINE = 4_096
 
 /**
  * En liten FTP-server (RFC 959 med tillägg för UTF-8, MLSD, SIZE, MDTM, REST och EPSV).
  * Bara passivt läge stöds, det är vad alla moderna program använder.
  */
 internal class FtpServer(private val env: ServerEnv) : RunningServer {
-    private val clients = ConcurrentHashMap.newKeySet<Socket>()
+    private val clients = ConcurrentHashMap<Socket, Idle>()
     private val guard = LoginGuard()
     private lateinit var listener: ServerSocket
 
@@ -35,37 +37,75 @@ internal class FtpServer(private val env: ServerEnv) : RunningServer {
                 val socket = try {
                     listener.accept()
                 } catch (_: IOException) {
-                    break
+                    // Till exempel för många öppna filer. Det går över, så servern får inte ge upp.
+                    if (!listener.isClosed) Thread.sleep(200)
+                    continue
                 }
-                if (clients.size >= MAX_CLIENTS) {
+                if (HomeNetwork.isOutsider(socket.inetAddress) || !hasRoomFor(socket.inetAddress)) {
                     socket.close()
                     continue
                 }
-                clients += socket
-                thread(name = "ftp-klient", isDaemon = true) {
+                val idle = Idle()
+                clients[socket] = idle
+                val client = Thread {
                     try {
-                        socket.use { FtpSession(env, guard, it).run() }
+                        socket.use { FtpSession(env, guard, it, idle).run() }
                     } catch (_: IOException) {
                         // Klienten försvann. Det är vardag på ett trådlöst nät.
+                    } catch (e: Throwable) {
+                        // Ett fel som smiter ut ur tråden skulle stänga hela appen, även när minnet har tagit slut.
+                        env.log.note("avbröt en anslutning (${e.javaClass.simpleName})")
                     } finally {
                         clients -= socket
                     }
+                }.apply { name = "ftp-klient"; isDaemon = true }
+                try {
+                    client.start()
+                } catch (_: Throwable) {
+                    // Slut på minne eller trådar. Den här får försöka igen, men servern måste fortsätta ta emot.
+                    clients -= socket
+                    runCatching { socket.close() }
                 }
             }
         }
     }
 
+    /**
+     * När nätet försvinner märks det inte här, så gamla anslutningar ligger kvar länge. Den som ansluter på nytt får
+     * därför ta över platsen från sin egen anslutning som har varit tyst längst, men aldrig mitt i en överföring.
+     */
+    private fun hasRoomFor(address: InetAddress): Boolean {
+        val own = clients.entries.filter { it.key.inetAddress == address }
+        if (own.size < MAX_PER_ADDRESS && clients.size < MAX_CLIENTS) return true
+        val oldest = own.filter { it.value.since != 0L }.minByOrNull { it.value.since } ?: return false
+        clients -= oldest.key
+        runCatching { oldest.key.close() }
+        runCatching { oldest.value.waiting?.close() }
+        return true
+    }
+
     override fun stop() {
         listener.close()
-        clients.forEach { runCatching { it.close() } }
+        clients.keys.forEach { runCatching { it.close() } }
     }
 }
 
-private class FtpSession(private val env: ServerEnv, private val guard: LoginGuard, private val control: Socket) {
+/** När anslutningen blev tyst, eller 0 medan den arbetar. */
+private class Idle {
+    @Volatile var since = System.nanoTime()
+
+    /** Porten där klienten ska hämta eller lämna data, medan vi väntar på den. */
+    @Volatile var waiting: ServerSocket? = null
+
+    fun begin() { since = System.nanoTime() }
+    fun end() { since = 0 }
+}
+
+private class FtpSession(private val env: ServerEnv, private val guard: LoginGuard, private val control: Socket, private val idle: Idle) {
     private val storage = checkNotNull(env.storage) { "Servern saknar mapp" }
     private val password = env.config.password?.takeIf { it.isNotEmpty() }
     private val client = control.inetAddress.hostAddress.orEmpty()
-    private val input = BufferedReader(InputStreamReader(control.getInputStream(), Charsets.UTF_8))
+    private val input = control.getInputStream().buffered()
     private val output = control.getOutputStream()
 
     private var loggedIn = false
@@ -75,12 +115,12 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
     private var renameFrom: String? = null
 
     fun run() {
-        control.soTimeout = 10 * 60_000
-        env.log.seen(client)
+        control.soTimeout = 30_000
         reply(220, "Fickserver")
         try {
             while (true) {
-                val line = input.readLine() ?: break
+                val line = readLine() ?: break
+                idle.end()
                 val command = line.substringBefore(' ').uppercase(Locale.ROOT)
                 val argument = line.substringAfter(' ', "")
                 if (command == "QUIT") {
@@ -96,11 +136,28 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
                 } catch (e: IOException) {
                     if (control.isClosed) throw e
                     reply(550, e.message ?: "Det gick inte")
+                } catch (_: RuntimeException) {
+                    // Till exempel när appen har förlorat tillåtelsen till mappen.
+                    reply(550, "Det gick inte")
+                } finally {
+                    idle.begin()
                 }
             }
         } finally {
             passive?.close()
         }
+    }
+
+    /** En rad, eller null när klienten är klar eller skickar något orimligt långt. */
+    private fun readLine(): String? {
+        val line = ByteArrayOutputStream(80)
+        while (line.size() < MAX_LINE) {
+            val byte = input.read()
+            if (byte < 0) return null
+            if (byte == '\n'.code) return line.toByteArray().decodeToString().removeSuffix("\r")
+            line.write(byte)
+        }
+        return null
     }
 
     private fun reply(code: Int, text: String) = send("$code $text")
@@ -142,7 +199,7 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
                 val entry = find(resolve(argument))
                 if (entry.isDir) reply(550, "Det är en mapp") else reply(213, entry.size.toString())
             }
-            "MDTM" -> reply(213, stamp("yyyyMMddHHmmss", find(resolve(argument)).modified))
+            "MDTM" -> reply(213, stamp(exact, find(resolve(argument)).modified))
             "REST" -> {
                 restart = argument.trim().toLongOrNull()?.takeIf { it >= 0 } ?: return reply(501, "Ogiltig position")
                 reply(350, "Fortsätter från $restart")
@@ -158,7 +215,7 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
                 val path = resolve(argument)
                 val entry = find(path)
                 if (entry.isDir == (command == "DELE")) return@ifAllowed reply(550, "Fel sorts fil")
-                if (entry.isDir && storage.list(path).isNotEmpty()) return@ifAllowed reply(550, "Mappen är inte tom")
+                if (entry.isDir && storage.list(path).any { !isPartial(it.name) }) return@ifAllowed reply(550, "Mappen är inte tom")
                 storage.delete(path)
                 env.log.add(client, "tog bort ${entry.name}")
                 reply(250, "Borttagen")
@@ -183,6 +240,7 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
 
     private fun logIn() {
         loggedIn = true
+        control.soTimeout = 10 * 60_000
         env.log.add(client, "anslöt med FTP")
         reply(230, "Välkommen")
     }
@@ -190,13 +248,13 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
     private fun checkPassword(given: String) {
         when {
             password == null -> logIn()
-            guard.blocked(client) -> reply(421, "För många försök, vänta en minut")
+            guard.blocked(guardKey(client)) -> reply(421, "För många försök, vänta en minut")
             sameSecret(given.trim(), password) -> {
-                guard.succeeded(client)
+                guard.succeeded(guardKey(client))
                 logIn()
             }
             else -> {
-                guard.failed(client)
+                guard.failed(guardKey(client))
                 env.log.add(client, "skrev fel kod")
                 reply(530, "Fel kod")
             }
@@ -247,7 +305,10 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
         passive = null
         reply(150, "Börjar")
         val problem = try {
+            idle.waiting = server
+            idle.begin()
             server.use { it.accept() }.use { data ->
+                idle.end()
                 if (data.inetAddress != control.inetAddress) throw IOException("Fel avsändare")
                 data.soTimeout = 60_000
                 block(data)
@@ -263,7 +324,7 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
         // Vissa program skickar växlar som "-la" före sökvägen.
         val path = resolve(argument.split(' ').dropWhile { it.startsWith("-") }.joinToString(" "))
         val entry = find(path)
-        val entries = if (entry.isDir) storage.list(path) else listOf(entry)
+        val entries = if (entry.isDir) storage.list(path).filterNot { isPartial(it.name) } else listOf(entry)
         transfer { data ->
             val text = entries.joinToString("") { format(it) + "\r\n" }
             data.getOutputStream().write(text.toByteArray())
@@ -295,29 +356,30 @@ private class FtpSession(private val env: ServerEnv, private val guard: LoginGua
         // Att skriva över är att ta bort det gamla, så det kräver samma tillåtelse.
         if (existing != null && !env.config.allowDelete) return reply(553, "Filen finns redan")
         transfer { data ->
-            val out: OutputStream = storage.create(path)
-            try {
-                out.use { data.getInputStream().copyTo(it, 64 * 1024) }
-            } catch (e: IOException) {
-                runCatching { storage.delete(path) }
-                throw e
-            }
+            // Någon annan kan ha hunnit spara en fil med samma namn medan den här var på väg.
+            storage.write(path, { env.config.allowDelete }) { data.getInputStream().copyTo(it, 64 * 1024) }
             env.log.add(client, "laddade upp $name")
         }
     }
 
     private fun listLine(entry: Entry): String {
         val recent = System.currentTimeMillis() - entry.modified < 180L * 24 * 3600 * 1000
-        val date = stamp(if (recent) "MMM dd HH:mm" else "MMM dd  yyyy", entry.modified)
+        val date = stamp(if (recent) recentDate else oldDate, entry.modified)
         val mode = if (entry.isDir) "drwxr-xr-x" else "-rw-r--r--"
         return "$mode 1 telefon telefon ${entry.size.toString().padStart(12)} $date ${entry.name}"
     }
 
     private fun facts(entry: Entry): String {
         val type = if (entry.isDir) "type=dir;" else "type=file;size=${entry.size};"
-        return "${type}modify=${stamp("yyyyMMddHHmmss", entry.modified)}; ${entry.name}"
+        return "${type}modify=${stamp(exact, entry.modified)}; ${entry.name}"
     }
 
-    private fun stamp(pattern: String, time: Long) =
-        SimpleDateFormat(pattern, Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(time))
+    private fun stamp(format: DateTimeFormatter, time: Long): String = format.format(Instant.ofEpochMilli(time))
+
+    private companion object {
+        fun format(pattern: String): DateTimeFormatter = DateTimeFormatter.ofPattern(pattern, Locale.US).withZone(ZoneOffset.UTC)
+        val exact = format("yyyyMMddHHmmss")
+        val recentDate = format("MMM dd HH:mm")
+        val oldDate = format("MMM dd  yyyy")
+    }
 }

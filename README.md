@@ -21,6 +21,22 @@ En Android-app som gör telefonen till en server. Välj vad den ska göra, tryck
 
 Flera kan vara igång samtidigt. Det som kan visa något privat har en kod från början.
 
+### Några saker som går att göra
+
+- **Skicka stora filer utan att börja om.** Bryts nätet fortsätter uppladdningen i webbläsaren där den slutade. Hela mappar går att dra till fönstret.
+- **Skicka en enda fil.** *Dela med en länk* på filsidan ger en adress som fungerar utan kod i en timme, en dag eller en vecka. Byts koden slutar länken att gälla.
+- **Rätta en text på plats.** Med *Tillåt ändringar* går textfiler att ändra direkt i webbläsaren.
+- **Ångra.** Det som tas bort på filsidan ligger i en papperskorg i två veckor. Nätverksenheten och FTP tar bort på riktigt, som vanligt.
+- **Samla in filer.** Med *Bara inlämning* kan andra lämna filer men inte se vad som finns.
+- **Visa bilder på tv:n.** Slå på *Visa på tv*, så hittar tv-apparater med DLNA telefonen själva.
+- **Vakta ett rum.** Kamerans rörelsevakt sparar en bild när något rör sig.
+- **Få veta när något händer.** *Säg till när något händer* ger en notis när någon ansluter, lämnar en fil eller rör sig framför kameran.
+- **Hitta och styr telefonen.** Med *Fjärrkontroll* i Telefonstatus går det att ringa telefonen även när den är tyst, tända ficklampan och få en text uppläst. Samma sak går att anropa från Home Assistant.
+- **Dela från andra appar.** Välj Fickserver i Androids delningsruta, så startar servern med filen. En text eller länk kan också hamna på Anslagstavlan.
+- **Lägg upp en hel webbplats.** Ladda upp den som en zip-fil.
+- **Starta igen.** Stänger telefonen appen för att spara batteri säger startsidan vad som stängdes av, och ett tryck startar det igen.
+- **Stäng av i tid.** Varje server kan stänga av sig själv efter en stund, och en snabbknapp i telefonens panel startar och stoppar utan att appen öppnas.
+
 ## Nå telefonen från internet
 
 Varje server har fem sätt att välja mellan, och en knapp som kopplar bort den igen.
@@ -69,6 +85,12 @@ Testerna ritar också alla skärmar till `app/build/skarmbilder/`, så att en ä
 SKRIV_BILDER=1 ./gradlew :app:testDebugUnitTest --tests '*WebArtTest*'
 ```
 
+Hastigheten mäts med riktiga servrar och skrivs till `app/build/hastighet.txt`:
+
+```sh
+MATNING=1 ./gradlew :app:testDebugUnitTest --tests '*SpeedTest*'
+```
+
 | Mapp | Innehåll |
 |---|---|
 | `engine` | Servrarna, i ren Kotlin utan Android så att de går att testa med riktiga anslutningar |
@@ -88,7 +110,10 @@ Google Play begränsar appar som hämtar körbar kod. Räkna med att Docker-prog
 ## Säkerhet
 
 - Trafiken på det egna nätverket är okrypterad `http`, precis som hos de flesta prylar i hemmet. Använd Tailscale eller en länk om andra kan lyssna.
-- Fem felaktiga koder ger en minuts paus. Via internetlänk är gränsen trettio, eftersom alla besökare då delar adress.
+- *Visa på tv* släpper in enheter på det egna nätverket utan kod, men bara till bilder, film och ljud. Det pausas när servern nås från internet.
+- Fem felaktiga koder ger en minuts paus. För alla som kommer via en internetlänk finns också ett gemensamt tak på hundra.
+- Utan kod svarar en server bara på telefonens egna adresser, så att en främmande webbsida inte kan låtsas vara den.
+- IPv6-adresser utanför det egna nätverket nekas, för annars kan en telefon med publik IPv6-adress vara nåbar från hela internet.
 - Nycklarna till länktjänsterna är inbyggda i appen, så en falsk server avvisas. Nyckeln till en egen server godkänner du första gången.
 
 ## Licenser

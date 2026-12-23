@@ -175,6 +175,8 @@ class Guest(val home: File, private val nativeLibs: File, private val shared: Fi
     }
 
     companion object {
+        fun isInstalled(home: File) = File(home, "avbild.json").exists()
+
         /**
          * Android tillåter inte hårda länkar, så proot gör symboliska av dem. Git länkar nya objekt från en
          * mapp som sedan tas bort, och då försvinner innehållet. Med rename flyttas filerna i stället.

@@ -44,20 +44,31 @@ class HostService : Service() {
         val programs = app.programs
         val resume = if (intent == null) app.settings.active.filterNot { it.needsScreen }.toSet() else emptySet()
         val resumePrograms = if (intent == null) app.settings.activePrograms else emptySet()
-        goForeground(servers.active + resume, programs.active + resumePrograms)
+        try {
+            goForeground(servers.active + resume, programs.active + resumePrograms)
+        } catch (e: IllegalStateException) {
+            // Från Android 12 kan systemet neka en omstart i bakgrunden. Då får servrarna vänta tills appen öppnas.
+            Log.w("Fickserver", "Tjänsten fick inte visa sin notis", e)
+            servers.stopAll()
+            programs.stopAll()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == STOP_ALL) {
             servers.stopAll()
             programs.stopAll()
         }
         // Android har startat om tjänsten efter att appen stängts. Kamera, ljud och skärm får inte startas från bakgrunden.
-        resume.forEach { servers.start(it, resume = true) }
+        resume.forEach { servers.start(it, resume = true, keepTime = true) }
         resumePrograms.forEach { programs.start(it, resume = true) }
 
         if (watcher == null) {
+            scope.launch(Dispatchers.Default) { watchForAlerts() }
             watcher = scope.launch {
                 combine(servers.states, programs.states) { _, _ -> servers.active to programs.active }.distinctUntilChanged().collect { (active, activePrograms) ->
                     app.settings.active = active
                     app.settings.activePrograms = programs.started
+                    app.settings.rememberLast(active, programs.started)
                     if (active.isEmpty() && activePrograms.isEmpty()) stopSelf(lastStartId) else goForeground(active, activePrograms)
                 }
             }

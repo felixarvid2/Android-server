@@ -19,10 +19,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 import java.util.UUID
 
 private val multiStatus = HttpStatusCode(207, "Multi-Status")
@@ -95,20 +91,21 @@ private class WebDavCall(private val env: ServerEnv, private val storage: Storag
         val children = if (entry.isDir && call.request.header("Depth") != "0") io { storage.list(path) } else emptyList()
         val body = buildString {
             append(XML).append("<D:multistatus xmlns:D=\"DAV:\">")
-            append(describe(path, entry))
-            children.forEach { append(describe(childPath(path, it.name), it)) }
+            describe(href(path, entry.isDir), entry)
+            val base = href(path, true)
+            children.forEach { if (!isPartial(it.name)) describe(base + escapeHtml(it.name.encodeURLPathPart()) + if (it.isDir) "/" else "", it) }
             append("</D:multistatus>")
         }
         call.respondText(body, xmlType, multiStatus)
     }
 
-    private fun describe(path: String, entry: Entry) = buildString {
-        append("<D:response><D:href>${href(path, entry.isDir)}</D:href><D:propstat><D:prop>")
-        append("<D:displayname>${escapeHtml(fileName(path))}</D:displayname>")
+    private fun StringBuilder.describe(href: String, entry: Entry) {
+        append("<D:response><D:href>$href</D:href><D:propstat><D:prop>")
+        append("<D:displayname>${escapeHtml(entry.name)}</D:displayname>")
         if (entry.isDir) append("<D:resourcetype><D:collection/></D:resourcetype>") else {
             append("<D:resourcetype/><D:getcontentlength>${entry.size}</D:getcontentlength>")
             append("<D:getcontenttype>${contentTypeOf(entry.name)}</D:getcontenttype>")
-            append("<D:getetag>${etag(entry)}</D:getetag>")
+            append("<D:getetag>${entry.tag}</D:getetag>")
         }
         append("<D:getlastmodified>${httpDate(entry.modified)}</D:getlastmodified>")
         append("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>")
@@ -117,8 +114,6 @@ private class WebDavCall(private val env: ServerEnv, private val storage: Storag
     private suspend fun download() {
         val entry = io { storage.stat(path) } ?: throw FileNotFoundException(path)
         if (entry.isDir) return answer(HttpStatusCode.OK, "Den här adressen ska öppnas som nätverksenhet, inte i en webbläsare.")
-        call.response.header(HttpHeaders.ETag, etag(entry))
-        call.response.header(HttpHeaders.LastModified, httpDate(entry.modified))
         env.log.add(call.client, "öppnade ${entry.name}")
         call.respondFile(storage, path, entry, download = true)
     }
@@ -128,9 +123,10 @@ private class WebDavCall(private val env: ServerEnv, private val storage: Storag
         if (safeFileName(name) != name) return answer(HttpStatusCode.BadRequest)
         val existing = io { storage.stat(path) }
         if (existing?.isDir == true) return answer(HttpStatusCode.MethodNotAllowed)
+        if (existing == null && io { storage.stat(parentPath(path)) }?.isDir != true) return answer(HttpStatusCode.Conflict)
         // Windows skapar en tom fil först och fyller den sedan. Det räknas inte som att skriva över.
         if (existing != null && existing.size > 0 && !env.config.allowDelete) return answer(HttpStatusCode.Forbidden)
-        if (!io { saveBody(call, storage, path) }) return answer(HttpStatusCode.InsufficientStorage)
+        if (!io { saveBody(call, storage, path) { env.config.allowDelete || it.size == 0L } }) return answer(HttpStatusCode.InsufficientStorage)
         env.log.add(call.client, "sparade $name")
         answer(if (existing == null) HttpStatusCode.Created else HttpStatusCode.NoContent)
     }
@@ -141,21 +137,45 @@ private class WebDavCall(private val env: ServerEnv, private val storage: Storag
         val source = io { storage.stat(path) } ?: throw FileNotFoundException(path)
         if (target.isEmpty() || target == path || target.startsWith("$path/")) return answer(HttpStatusCode.Forbidden)
         val existing = io { storage.stat(target) }
-        if (existing != null) {
+        // Målet får inte vara en mapp som källan ligger i, för då försvinner även källan.
+        if (path.startsWith("$target/", ignoreCase = true)) return answer(HttpStatusCode.Forbidden)
+        // Bara stora och små bokstäver skiljer, så målet är filen själv.
+        val same = existing != null && io { storage.isSame(path, target) }
+        if (same && copy) return answer(HttpStatusCode.Forbidden)
+        if (existing != null && !same) {
             if (call.request.header("Overwrite") == "F") return answer(HttpStatusCode.PreconditionFailed)
             if (!env.config.allowDelete) return answer(HttpStatusCode.Forbidden)
-            io { storage.delete(target) }
         }
-        io { if (copy) copy(source, path, target) else storage.rename(path, target) }
+        io {
+            when {
+                existing == null || same -> place(copy, source, target)
+                !source.isDir && !existing.isDir -> if (copy) place(true, source, target) else storage.replace(path, target)
+                else -> {
+                    // Det gamla flyttas undan och tas bort först när det nya är på plats.
+                    val aside = childPath(parentPath(target), partialName(UUID.randomUUID().toString()))
+                    storage.rename(target, aside)
+                    try {
+                        place(copy, source, target)
+                    } catch (e: IOException) {
+                        runCatching { if (storage.stat(target) != null) storage.delete(target) }
+                        storage.rename(aside, target)
+                        throw e
+                    }
+                    storage.delete(aside)
+                }
+            }
+        }
         answer(if (existing == null) HttpStatusCode.Created else HttpStatusCode.NoContent)
     }
 
+    private fun place(copy: Boolean, source: Entry, target: String) = if (copy) copy(source, path, target) else storage.rename(path, target)
+
     private fun copy(source: Entry, from: String, to: String) {
-        if (!source.isDir) return storage.open(from).use { input -> storage.create(to).use { input.copyTo(it, 64 * 1024) } }
+        if (!source.isDir) return storage.open(from).use { input -> storage.write(to) { input.copyTo(it, 64 * 1024) } }
         // Läs innehållet först, annars kan en kopia hamna i sin egen lista.
         val children = storage.list(from)
         storage.mkdir(to)
-        children.forEach { copy(it, childPath(from, it.name), childPath(to, it.name)) }
+        children.filterNot { isPartial(it.name) }.forEach { copy(it, childPath(from, it.name), childPath(to, it.name)) }
     }
 
     /** Windows och macOS vägrar skriva utan lås. Alla får det de ber om, eftersom hemmabruk sällan krockar. */
@@ -178,12 +198,8 @@ private class WebDavCall(private val env: ServerEnv, private val storage: Storag
         return escapeHtml("/$encoded" + if (dir && encoded.isNotEmpty()) "/" else "")
     }
 
-    private fun etag(entry: Entry) = "\"${entry.size.toString(16)}-${entry.modified.toString(16)}\""
-
     private companion object {
         const val XML = "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
         val xmlType = ContentType.parse("application/xml; charset=utf-8")
-        fun httpDate(time: Long): String = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
-            .apply { timeZone = TimeZone.getTimeZone("GMT") }.format(Date(time))
     }
 }

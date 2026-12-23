@@ -30,11 +30,12 @@ private val infos = mapOf(
     ServerType.MEDIA to ServerInfo(
         "Bilder och film", "Visa på tv:n eller en större skärm", Arts.media, Color(0xFFFF9A86), Color(0xFFB23A22),
         "Ett galleri med bilder, film och musik från en mapp i telefonen. Välj mappen DCIM för att visa kamerans bilder.",
-        listOf(SAME_WIFI, OPEN_ADDRESS, "Tryck på en bild för att visa den i helskärm."),
+        listOf(SAME_WIFI, OPEN_ADDRESS, "Tryck på en bild för att visa den i helskärm, eller starta ett bildspel.",
+            "Har du en smart tv? Slå på Visa på tv under Inställningar och välj telefonen som källa på tv:n."),
     ),
     ServerType.CAMERA to ServerInfo(
         "Kamera", "Se livebild från telefonen", Arts.camera, Color(0xFF63DBA0), Color(0xFF0D7A4B),
-        "Gör en gammal telefon till övervakningskamera eller babyvakt. Bara bild, inget ljud, och ingenting spelas in.",
+        "Gör en gammal telefon till övervakningskamera eller babyvakt. Bara bild, inget ljud. Ingenting sparas om du inte slår på rörelsevakten.",
         listOf(SAME_WIFI, "Ställ telefonen på plats och låt den sitta i laddaren.", OPEN_ADDRESS),
     ),
     ServerType.WEBSITE to ServerInfo(
@@ -88,7 +89,7 @@ private val infos = mapOf(
     ),
     ServerType.STATUS to ServerInfo(
         "Telefonstatus", "Batteri, lagring och temperatur", Arts.status, Color(0xFFA9E07A), Color(0xFF3C7A0A),
-        "Håll koll på en telefon som sitter uppsatt någonstans. Värdena finns också som JSON för till exempel Home Assistant.",
+        "Håll koll på en telefon som sitter uppsatt någonstans. Med Fjärrkontroll går den också att ringa, lysa och tala med. Allt finns som JSON för till exempel Home Assistant.",
         listOf(SAME_WIFI, OPEN_ADDRESS),
     ),
     ServerType.WEBHOOK to ServerInfo(

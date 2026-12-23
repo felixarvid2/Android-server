@@ -7,6 +7,12 @@
 body { min-height: 100vh; display: flex; flex-direction: column; }
 #view { flex: 1; position: relative; min-height: 60vh; background: #0b100e; color: #fff; display: grid; place-items: center; }
 #view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#motion { width: 100%; max-width: 960px; margin: 0 auto; padding: 20px 16px 40px; }
+#motion header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+#motion h2 { margin: 0; }
+#shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+#shots a { text-decoration: none; font-size: .9rem; }
+#shots img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 16px; background: var(--surface); margin-bottom: 4px; }
 #status { padding: 20px; text-align: center; }
 </style>
 </head>
@@ -17,6 +23,11 @@ body { min-height: 100vh; display: flex; flex-direction: column; }
   <a class="button" href="/bild.jpg" download="bild.jpg">Spara bild</a>
 </div></header>
 <div id="view"><p id="status" role="status">Väntar på bild</p><img id="live" alt="Livebild från telefonen"></div>
+<section id="motion" hidden>
+  <header><h2>Rörelser</h2><button id="clear" class="quiet">Rensa</button></header>
+  <p class="soft" id="quiet">Inget har rört sig än.</p>
+  <div id="shots"></div>
+</section>
 <script>
 const live = document.getElementById("live"), status = document.getElementById("status"), view = document.getElementById("view");
 const connect = () => { live.src = "/strom?" + Date.now(); };
@@ -25,6 +36,38 @@ live.onerror = () => { live.hidden = true; status.textContent = "Bilden försvan
 document.getElementById("full").onclick = () => document.fullscreenElement ? document.exitFullscreen() : view.requestFullscreen();
 document.getElementById("full").hidden = !view.requestFullscreen;
 connect();
+
+const shots = document.getElementById("shots"), headers = { "X-Fickserver": "1" };
+let latest = -1;
+async function motion() {
+  if (document.hidden) return;
+  try {
+    const answer = await fetch("/api/rorelse", { headers });
+    if (!answer.ok) return;
+    const { on, times } = await answer.json();
+    document.getElementById("motion").hidden = !on && !times.length;
+    document.getElementById("quiet").hidden = !!times.length;
+    document.getElementById("clear").hidden = !times.length;
+    if ((times[0] ?? 0) === latest) return;
+    latest = times[0] ?? 0;
+    shots.replaceChildren(...times.map(time => {
+      const link = document.createElement("a"), image = document.createElement("img");
+      link.href = image.src = `/rorelse/${time}.jpg`;
+      link.target = "_blank";
+      image.loading = "lazy";
+      image.alt = "";
+      link.append(image, new Date(time).toLocaleString("sv", { weekday: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+      return link;
+    }));
+  } catch { /* Telefonen svarar inte just nu. Bilden ovanför säger redan det. */ }
+}
+document.getElementById("clear").onclick = async () => {
+  if (!confirm("Ta bort alla bilder från rörelsevakten?")) return;
+  await fetch("/api/rorelse", { method: "DELETE", headers });
+  motion();
+};
+motion();
+setInterval(motion, 4000);
 </script>
 </body>
 </html>

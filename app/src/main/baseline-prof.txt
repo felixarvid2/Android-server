@@ -1,0 +1,9 @@
+# Koden som körs när appen öppnas och när en server svarar. Android översätter den i förväg,
+# i stället för att tolka den långsamt de första gångerna.
+HSPLapp/fickserver/**->**(**)**
+Lapp/fickserver/**;
+HSPLio/ktor/**->**(**)**
+HSPLkotlinx/coroutines/**->**(**)**
+HSPLkotlinx/io/**->**(**)**
+HSPLkotlinx/serialization/**->**(**)**
+HSPLkotlin/**->**(**)**

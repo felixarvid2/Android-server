@@ -2,8 +2,12 @@ package app.fickserver.service
 
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import android.system.ErrnoException
+import android.system.Os
 import app.fickserver.engine.Entry
 import app.fickserver.engine.Storage
 import app.fickserver.engine.childPath
@@ -15,12 +19,19 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 
-/** En mapp som användaren har valt med Androids mappväljare. */
-class SafStorage(context: Context, private val tree: Uri) : Storage {
-    private val resolver = context.contentResolver
+/**
+ * En mapp som användaren har valt med Androids mappväljare.
+ *
+ * Varje fråga till Android går via en annan app och är långsam, och att leta upp en fil på namn kräver att
+ * hela mappen läses. Därför sparas mapparnas innehåll en stund, och ändringar som görs härifrån förs in direkt.
+ */
+class SafStorage(context: Context, private val tree: Uri, private val clock: () -> Long = SystemClock::elapsedRealtime) : Storage {
+    private class Known(val id: String, val entry: Entry)
+    private class Folder(@Volatile var read: Long, val items: ConcurrentHashMap<String, Known>)
 
-    // Android adresserar filer med id i stället för sökväg. Att slå upp ett id kräver en listning, så de sparas.
-    private val ids = ConcurrentHashMap<String, String>().apply { put("", DocumentsContract.getTreeDocumentId(tree)) }
+    private val resolver = context.contentResolver
+    private val rootId = DocumentsContract.getTreeDocumentId(tree)
+    private val folders = ConcurrentHashMap<String, Folder>()
 
     private val columns = arrayOf(
         Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
@@ -28,41 +39,44 @@ class SafStorage(context: Context, private val tree: Uri) : Storage {
     )
 
     override fun stat(path: String): Entry? = access {
-        val known = ids[path]
-        val entry = known?.let { id -> query(DocumentsContract.buildDocumentUriUsingTree(tree, id)).firstOrNull()?.second }
+        val id = if (path.isEmpty()) rootId else folders[parentPath(path)]?.items?.get(fileName(path))?.id
+        val entry = id?.let(::queryOne)
         when {
             path.isEmpty() -> (entry ?: throw FileNotFoundException("Mappen")).copy(isDir = true)
             // Ett sparat id kan peka på en fil som bytt namn sedan dess.
-            entry != null && entry.name == fileName(path) -> entry
-            else -> {
-                ids.remove(path)
-                val parent = parentPath(path)
-                if (stat(parent)?.isDir != true) null else list(parent).firstOrNull { it.name == fileName(path) }
+            entry != null && entry.name == fileName(path) -> entry.also { remember(path, Known(id, it)) }
+            id != null -> {
+                folders.remove(parentPath(path))
+                find(path)?.entry
             }
+            else -> find(path)?.entry
         }
     }
 
-    override fun list(path: String): List<Entry> = access {
-        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id(path))
-        query(uri).map { (id, entry) ->
-            ids[childPath(path, entry.name)] = id
-            entry
-        }
-    }
+    override fun peek(path: String, maxAge: Long): Entry? =
+        if (path.isEmpty()) Entry("", isDir = true, 0, 0) else access { find(path, maxAge)?.entry }
 
-    override fun open(path: String): InputStream =
-        access { resolver.openInputStream(uri(path)) } ?: throw FileNotFoundException(path)
+    override fun list(path: String): List<Entry> = access { read(path).items.values.map { it.entry } }
+
+    override fun open(path: String): InputStream = try {
+        access { resolver.openInputStream(uri(path)) }
+    } catch (_: FileNotFoundException) {
+        // Filen kan ha tagits bort och lagts dit igen med ett nytt id.
+        folders.remove(parentPath(path))
+        access { resolver.openInputStream(uri(path)) }
+    } ?: throw FileNotFoundException(path)
 
     override fun create(path: String): OutputStream = access {
-        val target = if (stat(path) != null) uri(path) else {
-            // En neutral filtyp gör att Android inte lägger till en egen filändelse.
-            make(path, "application/octet-stream")
-        }
+        // En neutral filtyp gör att Android inte lägger till en egen filändelse.
+        val target = find(path)?.let { document(it.id) } ?: make(path, "application/octet-stream")
         resolver.openOutputStream(target, "wt")
     } ?: throw IOException("Filen kunde inte skapas")
 
+    override fun append(path: String): OutputStream =
+        access { resolver.openOutputStream(uri(path), "wa") } ?: throw IOException("Filen kunde inte öppnas")
+
     override fun mkdir(path: String) {
-        if (stat(path) != null) throw IOException("Mappen finns redan")
+        if (access { find(path) } != null) throw IOException("Mappen finns redan")
         access { make(path, Document.MIME_TYPE_DIR) }
     }
 
@@ -72,42 +86,147 @@ class SafStorage(context: Context, private val tree: Uri) : Storage {
         forget(path)
     }
 
-    override fun rename(from: String, to: String): Unit = access {
-        val source = uri(from)
-        val oldParent = parentPath(from)
-        val newParent = parentPath(to)
-        val moved = if (oldParent == newParent) source else {
-            DocumentsContract.moveDocument(resolver, source, uri(oldParent), uri(newParent)) ?: throw IOException("Kunde inte flytta")
+    override fun rename(from: String, to: String) {
+        // Allt slås upp på nytt om något går fel, för då vet vi inte hur långt Android hann.
+        var done = false
+        try {
+            access {
+                val known = find(from) ?: throw FileNotFoundException(from)
+                if (find(to) != null) throw IOException("Namnet är upptaget")
+                var uri = document(known.id)
+                if (parentPath(from) != parentPath(to)) {
+                    uri = DocumentsContract.moveDocument(resolver, uri, uri(parentPath(from)), uri(parentPath(to))) ?: throw IOException("Kunde inte flytta")
+                }
+                // Androids id innehåller ofta namnet, så filen får ett nytt.
+                if (fileName(from) != fileName(to)) uri = DocumentsContract.renameDocument(resolver, uri, fileName(to)) ?: uri
+                forget(from)
+                remember(to, Known(DocumentsContract.getDocumentId(uri), known.entry.copy(name = fileName(to))))
+            }
+            done = true
+        } finally {
+            if (!done) {
+                forget(from)
+                folders.remove(parentPath(from))
+                folders.remove(parentPath(to))
+            }
         }
-        if (fileName(from) != fileName(to)) DocumentsContract.renameDocument(resolver, moved, fileName(to))
-        forget(from)
+    }
+
+    override fun replace(from: String, to: String) {
+        val old = access { find(to) } ?: return rename(from, to)
+        if (old.entry.isDir) throw IOException("Det finns en mapp med det namnet")
+        // Android kan inte byta två filer på en gång. Den gamla flyttas undan och tas bort först när den nya är på plats.
+        val aside = childPath(parentPath(to), ".gammal-${clock()}-${fileName(to)}".take(120))
+        rename(to, aside)
+        try {
+            rename(from, to)
+        } catch (e: IOException) {
+            runCatching { rename(aside, to) }
+            throw e
+        }
+        runCatching { delete(aside) }
+    }
+
+    override fun free(): Long? = try {
+        resolver.openFileDescriptor(document(rootId), "r")?.use { Os.fstatvfs(it.fileDescriptor).run { f_bavail * f_frsize } }
+    } catch (_: ErrnoException) {
+        null
+    } catch (_: IOException) {
+        null
+    } catch (_: RuntimeException) {
+        // Mappar går inte att öppna i alla lagringsappar.
+        null
     }
 
     /** Adressen till en fil, för Androids egna avkodare. */
-    fun uri(path: String): Uri = DocumentsContract.buildDocumentUriUsingTree(tree, id(path))
+    fun uri(path: String): Uri = document(if (path.isEmpty()) rootId else (find(path) ?: throw FileNotFoundException(path)).id)
 
-    private fun id(path: String): String {
-        ids[path]?.let { return it }
-        list(parentPath(path))
-        return ids[path] ?: throw FileNotFoundException(path)
+    private fun document(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+
+    /** Slår upp en fil. Mappen läses bara om svaret inte finns, eller om det är för gammalt för att lita på ett nej. */
+    private fun find(path: String, maxAge: Long = KEEP_YES): Known? {
+        val name = fileName(path)
+        val folder = folders[parentPath(path)]
+        val age = folder?.let { clock() - it.read }
+        folder?.items?.get(name)?.let { if (age!! < maxAge) return it }
+        if (age != null && age < minOf(maxAge, KEEP_NO)) return null
+        return try {
+            read(parentPath(path)).items[name]
+        } catch (_: FileNotFoundException) {
+            null
+        }
     }
 
+    private fun read(path: String): Folder {
+        val id = if (path.isEmpty()) rootId else (find(path)?.takeIf { it.entry.isDir } ?: throw FileNotFoundException(path)).id
+        val now = clock()
+        val reading = Reading(path)
+        synchronized(readings) { readings += reading }
+        try {
+            val found = query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id))
+            val items = ConcurrentHashMap<String, Known>(found.size * 2)
+            found.forEach { items[it.entry.name] = it }
+            return synchronized(readings) {
+                reading.changes.forEach { (name, known) -> if (known != null) items[name] = known else items.remove(name) }
+                if (folders.size > MAX_FOLDERS) folders.clear()
+                Folder(now, items).also { if (!reading.gone) folders[path] = it }
+            }
+        } finally {
+            synchronized(readings) { readings -= reading }
+        }
+    }
+
+    /**
+     * En mapp som läses just nu. Det tar tid, och svaret kan vara äldre än det som andra hinner ändra under tiden.
+     * Ändringarna samlas här och förs in efteråt, annars skulle en fil på väg in kunna se ut att saknas.
+     */
+    private class Reading(val path: String) {
+        val changes = ArrayList<Pair<String, Known?>>()
+        var gone = false
+    }
+
+    private val readings = HashSet<Reading>()
+
     private fun make(path: String, type: String): Uri {
-        val uri = DocumentsContract.createDocument(resolver, uri(parentPath(path)), type, fileName(path))
-            ?: throw IOException("Kunde inte skapa ${fileName(path)}")
-        ids[path] = DocumentsContract.getDocumentId(uri)
+        val name = fileName(path)
+        val uri = DocumentsContract.createDocument(resolver, uri(parentPath(path)), type, name)
+            ?: throw IOException("Kunde inte skapa $name")
+        remember(path, Known(DocumentsContract.getDocumentId(uri), Entry(name, type == Document.MIME_TYPE_DIR, 0, System.currentTimeMillis())))
         return uri
     }
 
-    private fun forget(path: String) {
-        ids.keys.removeAll { it == path || it.startsWith("$path/") }
+    private fun remember(path: String, known: Known) {
+        synchronized(readings) {
+            folders[parentPath(path)]?.items?.put(fileName(path), known)
+            readings.forEach { if (it.path == parentPath(path)) it.changes += fileName(path) to known }
+        }
     }
 
-    private fun query(uri: Uri): List<Pair<String, Entry>> = buildList {
-        resolver.query(uri, columns, null, null, null)?.use {
+    private fun forget(path: String) {
+        synchronized(readings) {
+            folders[parentPath(path)]?.items?.remove(fileName(path))
+            folders.keys.removeAll { it == path || it.startsWith("$path/") }
+            readings.forEach {
+                if (it.path == parentPath(path)) it.changes += fileName(path) to null
+                if (it.path == path || it.path.startsWith("$path/")) it.gone = true
+            }
+        }
+    }
+
+    /** Null om filen inte finns längre. */
+    private fun queryOne(id: String): Entry? = try {
+        query(document(id)).firstOrNull()?.entry
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: FileNotFoundException) {
+        null
+    }
+
+    private fun query(uri: Uri): List<Known> = buildList {
+        resolver.query(uri, columns, null as Bundle?, null)?.use {
             while (it.moveToNext()) {
                 val name = it.getString(1) ?: continue
-                add(it.getString(0) to Entry(name, it.getString(2) == Document.MIME_TYPE_DIR, it.getLong(3), it.getLong(4)))
+                add(Known(it.getString(0), Entry(name, it.getString(2) == Document.MIME_TYPE_DIR, it.getLong(3), it.getLong(4))))
             }
         }
     }
@@ -122,5 +241,14 @@ class SafStorage(context: Context, private val tree: Uri) : Storage {
         throw FileNotFoundException(e.message)
     } catch (e: RuntimeException) {
         throw IOException(e)
+    }
+
+    private companion object {
+        /** Så länge räknas en känd fil som kvar, om inget annat märks. */
+        const val KEEP_YES = 60_000L
+
+        /** Så länge litar vi på att en fil som inte fanns fortfarande saknas. */
+        const val KEEP_NO = 3_000L
+        const val MAX_FOLDERS = 500
     }
 }

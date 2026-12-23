@@ -31,6 +31,7 @@ import app.fickserver.programs.UnsupportedImageException
 import app.fickserver.programs.WrongProcessorException
 import app.fickserver.programs.deleteTree
 import app.fickserver.programs.recipes
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,7 +72,7 @@ sealed interface ProgramState {
 class ProgramManager(private val context: Context, private val settings: Settings, private val publicAccess: PublicAccess) {
     private class Instance(val process: Process, val program: Program, @Volatile var gate: Gate?)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Oväntat fel i ett program", e) })
     private val base = File(context.filesDir, "p")
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val instances = ConcurrentHashMap<String, Instance>()
@@ -82,7 +83,7 @@ class ProgramManager(private val context: Context, private val settings: Setting
     private val state = MutableStateFlow(emptyMap<String, ProgramState>())
     val states = state.asStateFlow()
 
-    private val installedState = MutableStateFlow(settings.programs.value.filter { guest(it.id).isInstalled }.map { it.id }.toSet())
+    private val installedState = MutableStateFlow(settings.programs.value.filter { Guest.isInstalled(File(base, it.id)) }.map { it.id }.toSet())
     val installed = installedState.asStateFlow()
 
     val active get() = states.value.filterValues { it.active }.keys
@@ -90,10 +91,10 @@ class ProgramManager(private val context: Context, private val settings: Setting
     /** De som ska startas igen om Android stänger appen. */
     val started get() = states.value.filterValues { it is ProgramState.Starting || it is ProgramState.Running }.keys
 
-    init {
-        // Program som blev kvar när appen stängdes håller i sina portar.
+    /** Program som blev kvar när appen stängdes håller i sina portar. Inget nytt får starta innan de är borta. */
+    private val cleanup = scope.launch {
         val left = processes().filter { it.command.startsWith(File(context.applicationInfo.nativeLibraryDir, "libproot.so").path) }.map { it.pid }.toSet()
-        if (left.isNotEmpty()) scope.launch { killTrees(left) }
+        if (left.isNotEmpty()) killTrees(left)
     }
 
     fun log(id: String) = logs.getOrPut(id) { ActivityLog() }
@@ -307,7 +308,7 @@ class ProgramManager(private val context: Context, private val settings: Setting
                 val instance = instances[id] ?: open(program)
                 if (program.web && program.innerPort != null && (instance.gate == null || old?.program?.let { it.port == program.port && it.password == program.password } != true)) {
                     instance.gate?.close()
-                    instance.gate = Gate(id, program.port, Guest.realPort(program.innerPort), program.password, settings.secret, log(id)).also { it.start() }
+                    instance.gate = Gate(id, program.port, Guest.realPort(program.innerPort), program.password, settings.secret, log(id), hidesOrigin = program.recipe == "gitea") { settings.program(id)?.publicBy != null }.also { it.start() }
                 }
                 instances[id] = Instance(instance.process, program, instance.gate)
                 state.update { if (it[id] is ProgramState.Starting) it + (id to ProgramState.Running) else it }
@@ -324,6 +325,7 @@ class ProgramManager(private val context: Context, private val settings: Setting
         a.command.map(a::fill) == b.command.map(b::fill) && a.env.mapValues { a.fill(it.value) } == b.env.mapValues { b.fill(it.value) }
 
     private suspend fun open(program: Program): Instance {
+        cleanup.join()
         val port = program.listensOn?.let(Guest::realPort)
         port?.let(::requireFreePort)
         if (program.web && program.innerPort != null) requireFreePort(program.port)
@@ -343,8 +345,20 @@ class ProgramManager(private val context: Context, private val settings: Setting
             val code = process.waitFor()
             if (instances[program.id]?.process === process && state(program.id) is ProgramState.Running) {
                 Log.w(TAG, "${program.id} avslutades med $code")
-                set(program.id, ProgramState.Failed("Programmet avslutades av sig självt. Se vad det skrev längre ner."))
-                sync(program.id)
+                // Användaren kan trycka på stopp precis nu, och det ska alltid vinna.
+                fun change(new: ProgramState) = state.update { if (it[program.id] is ProgramState.Running) it + (program.id to new) else it }
+                if (mayRestart(program.id)) {
+                    log(program.id).add(program.name, "stannade och startades om")
+                    change(ProgramState.Starting)
+                    scope.launch {
+                        lock(program.id).withLock { close(program.id) }
+                        delay(2_000)
+                        sync(program.id)
+                    }
+                } else {
+                    change(ProgramState.Failed("Programmet stannar hela tiden. Se vad det skrev längre ner."))
+                    sync(program.id)
+                }
             }
         }
         // Första starten kan ta lång tid när programmet skapar sina filer.
@@ -356,6 +370,16 @@ class ProgramManager(private val context: Context, private val settings: Setting
         }
         if (port != null) throw SilentException(program.listensOn!!)
         return instance
+    }
+
+    private val restarts = ConcurrentHashMap<String, List<Long>>()
+
+    /** Ett program som kraschar startas om, men högst tre gånger på tio minuter. Annars är något fel på riktigt. */
+    private fun mayRestart(id: String): Boolean {
+        val now = System.nanoTime()
+        val recent = restarts[id].orEmpty().filter { now - it < 600_000_000_000 }
+        restarts[id] = recent + now
+        return recent.size < 3
     }
 
     private fun hasExited(process: Process) = try { process.exitValue(); true } catch (_: IllegalThreadStateException) { false }

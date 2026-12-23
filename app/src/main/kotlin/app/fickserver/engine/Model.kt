@@ -7,7 +7,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.Closeable
 import java.io.File
+import java.io.IOException
 
 enum class ServerType(val id: String, val defaultPort: Int, val scheme: String = "http") {
     FILES("filer", 8080),
@@ -50,10 +52,22 @@ data class ServerConfig(
     val folder: String? = null,
     val allowUpload: Boolean = true,
     val allowDelete: Boolean = false,
+    /** Besökare kan lämna in filer men inte se vad som finns. Bara Fildelning. */
+    val onlyReceive: Boolean = false,
     val title: String = "",
     val text: String = "",
+    /** Tv-apparater på det egna nätverket släpps in utan kod. Bara Bilder och film. */
+    val tv: Boolean = false,
     val frontCamera: Boolean = false,
     val highQuality: Boolean = false,
+    /** Kameran sparar en bild när något rör sig. */
+    val motion: Boolean = false,
+    /** Så många minuter efter starten stängs servern av, eller null om den ska vara igång tills någon stoppar den. */
+    val stopAfter: Int? = null,
+    /** Telefonen går att ringa, lysa och tala med. Bara Telefonstatus. */
+    val remote: Boolean = false,
+    /** Visar en notis när någon ansluter eller gör något. */
+    val notify: Boolean = false,
     val autoStart: Boolean = false,
     /** Hur servern nås från internet just nu, eller null om den bara finns på det egna nätverket. */
     val publicBy: PublicMethod? = null,
@@ -71,17 +85,36 @@ class ActivityLog {
     val activity: StateFlow<Activity> = state.asStateFlow()
 
     fun seen(client: String) {
-        if (client !in state.value.clients) state.update { it.copy(clients = it.clients + client) }
+        val known = state.value.clients
+        if (client !in known && known.size < MAX_CLIENTS) state.update { it.copy(clients = it.clients + client) }
     }
 
     fun add(client: String, text: String) = state.update {
-        Activity((listOf(LogLine(System.currentTimeMillis(), client, text)) + it.lines).take(40), it.clients + client)
+        Activity((listOf(LogLine(System.currentTimeMillis(), client, text)) + it.lines).take(40), if (it.clients.size < MAX_CLIENTS) it.clients + client else it.clients)
+    }
+
+    /** Något som servern själv vill berätta. Räknas inte som en besökare. */
+    fun note(text: String, by: String = "Servern") = state.update { it.copy(lines = (listOf(LogLine(System.currentTimeMillis(), by, text)) + it.lines).take(40)) }
+
+    private companion object {
+        /** Via en internetlänk går det att hitta på hur många avsändare som helst. */
+        const val MAX_CLIENTS = 1_000
     }
 }
 
 /** Bilder (JPEG) eller ljud (PCM) direkt från telefonen. Källan behöver bara arbeta medan någon lyssnar. */
 interface LiveSource {
     val frames: SharedFlow<ByteArray>
+}
+
+/** Det som Telefonstatus kan få telefonen att göra. Svarar false om det inte gick. */
+interface PhoneActions : Closeable {
+    val hasTorch: Boolean
+    val torchOn: Boolean
+    fun ring(): Boolean
+    fun silence()
+    fun torch(on: Boolean): Boolean
+    fun say(text: String): Boolean
 }
 
 /** Allt en server behöver från appen. */
@@ -98,6 +131,13 @@ class ServerEnv(
     val thumbnail: (path: String) -> ByteArray? = { null },
     /** Mätvärden om telefonen, som namn och JSON-värde. */
     val status: () -> Map<String, JsonPrimitive> = { emptyMap() },
+    /** Namnet som syns på tv:n. */
+    val deviceName: String = "Fickserver",
+    /** Sant medan servern går att nå från internet. */
+    val isPublic: () -> Boolean = { false },
+    val motion: MotionLog? = null,
+    /** Null om fjärrkontrollen är avstängd. */
+    val actions: PhoneActions? = null,
 )
 
 interface RunningServer {
@@ -107,9 +147,12 @@ interface RunningServer {
 class PortInUseException(val port: Int) : Exception("Port $port används redan")
 
 fun startServer(env: ServerEnv): RunningServer = when (env.type) {
-    ServerType.FILES -> startHttp(env) { filesRoutes(env) }
+    ServerType.FILES -> startHttp(env, isOpen = ::isSharedLink) { filesRoutes(env) }
     ServerType.WEBSITE -> startHttp(env) { websiteRoutes(env) }
-    ServerType.MEDIA -> startHttp(env) { mediaRoutes(env) }
+    ServerType.MEDIA -> startHttp(env, isOpen = { isTv(env, it) }) {
+        mediaRoutes(env)
+        tvRoutes(env)
+    }.withBeacon(env)
     ServerType.CAMERA -> startHttp(env) { videoRoutes(env, "Kamera") }
     ServerType.SCREEN -> startHttp(env) { videoRoutes(env, "Skärm") }
     ServerType.SOUND -> startHttp(env) { soundRoutes(env) }
@@ -122,4 +165,22 @@ fun startServer(env: ServerEnv): RunningServer = when (env.type) {
     ServerType.API -> startHttp(env) { apiRoutes(env) }
     ServerType.FTP -> FtpServer(env).also { it.start() }
     ServerType.MQTT -> MqttBroker(env).also { it.start() }
+}
+
+/** Går det inte att ropa på nätverket fungerar allt annat ändå. */
+private fun RunningServer.withBeacon(env: ServerEnv): RunningServer {
+    if (!env.config.tv) return this
+    val beacon = TvBeacon(env)
+    try {
+        beacon.start()
+    } catch (_: IOException) {
+        env.log.note("kunde inte visa sig för tv-apparater")
+        return this
+    }
+    return object : RunningServer {
+        override fun stop() {
+            beacon.stop()
+            this@withBeacon.stop()
+        }
+    }
 }

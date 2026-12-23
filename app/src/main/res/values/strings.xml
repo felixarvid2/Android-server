@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Fickserver</string>
+    <string name="share_target">Dela med Fickserver</string>
 </resources>

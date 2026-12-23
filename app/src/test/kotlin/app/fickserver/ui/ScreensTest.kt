@@ -92,7 +92,8 @@ class ScreensTest {
         programStates: Map<String, ProgramState> = emptyMap(),
         public: Map<String, PublicState> = emptyMap(),
         address: String? = addresses.local,
-    ) = HomeScreen(states, configs, programs, programStates, public, address, insets, rememberLazyGridState(), { Modifier }, {}, {}, {}, {})
+        interrupted: List<String> = emptyList(),
+    ) = HomeScreen(states, configs, programs, programStates, public, address, insets, rememberLazyGridState(), { Modifier }, {}, {}, {}, {}, interrupted)
 
     @Composable
     private fun Server(type: ServerType, state: ServerState, public: PublicState = PublicState.Off, config: ServerConfig = configs.getValue(type)) =
@@ -101,6 +102,7 @@ class ScreensTest {
     private val some = off + mapOf(ServerType.FILES to ServerState.Running, ServerType.CAMERA to ServerState.Running, ServerType.CHAT to ServerState.Starting)
 
     @Test fun hem() = shoot("hem") { Home() }
+    @Test fun hemAvbrott() = shoot("hem-avbrott") { Home(interrupted = listOf("Fildelning", "Kamera")) }
     @Test fun hemMork() = shoot("hem-mork", "night") { Home() }
     @Test fun hemLang() = shoot("hem-lang", "h2300dp") { Home() }
     @Test fun hemIgang() = shoot("hem-igang", "h1100dp") { Home(some, public = mapOf("filer" to PublicState.Open("https://ab12cd.lhr.life"))) }
@@ -210,6 +212,16 @@ class ScreensTest {
             )
         }
     }
+
+    @Test fun delaTill() = shoot("dela-till", "h1500dp") {
+        Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(24.dp), Arrangement.spacedBy(16.dp)) {
+            ShareContent(Incoming(List(3) { android.net.Uri.parse("content://bilder/$it") }, null, true), null) {}
+            ShareContent(Incoming(emptyList(), "https://exempel.se", false), ServerType.FILES) {}
+            TimerContent(60) {}
+        }
+    }
+    @Test fun kameraIgang() = shoot("kamera-igang", "h2300dp") { Server(ServerType.CAMERA, ServerState.Running, config = configs.getValue(ServerType.CAMERA).copy(motion = true, stopAfter = 60)) }
+    @Test fun mediaIgang() = shoot("media-igang", "h2400dp-night") { Server(ServerType.MEDIA, ServerState.Running, config = configs.getValue(ServerType.MEDIA).copy(tv = true)) }
 
     @Test fun handelser() = shoot("handelser", "h500dp") {
         val now = 1_798_000_000_000

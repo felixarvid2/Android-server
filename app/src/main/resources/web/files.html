@@ -7,27 +7,73 @@
 body.dragging main { outline: 3px dashed var(--soft); outline-offset: -8px; border-radius: 24px; }
 #uploads { display: grid; gap: 8px; margin-bottom: 16px; }
 #uploads .notice { margin: 0; }
+#uploads .notice div { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+#uploads button { min-height: 36px; padding: 0 14px; }
+.tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.tools input { flex: 1 1 200px; width: auto; }
+.tools select { min-height: 48px; padding: 0 14px; border: 1.5px solid var(--line); border-radius: 18px; background: var(--surface); color: var(--ink); font: inherit; }
+.list li { content-visibility: auto; contain-intrinsic-height: auto 68px; }
+.list input[type=checkbox] { flex: none; width: 24px; height: 24px; margin: 0 -4px 0 20px; accent-color: var(--ink); }
+.list li:has(:checked) { background: color-mix(in srgb, var(--lit) 22%, transparent); }
+.mark img { width: 100%; height: 100%; object-fit: cover; }
+#chosen { position: fixed; inset: auto 0 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--lit); color: var(--on-lit); }
+#chosen b { flex: 1 1 100px; }
+#chosen button { background: #12201c; color: #fff; }
+body.choosing main { padding-bottom: 140px; }
+dialog.sheet { width: min(480px, 100%); max-width: none; margin: auto auto 0; padding: 24px 20px calc(20px + env(safe-area-inset-bottom)); border: 0; border-radius: 28px 28px 0 0; background: var(--surface); color: var(--ink); }
+@media (min-width: 700px) { dialog.sheet { margin: auto; border-radius: 28px; } }
+dialog.sheet::backdrop { background: #0b100ea6; }
+dialog.sheet h2 { margin: 0 0 12px; overflow-wrap: anywhere; }
+dialog.sheet p { margin: 0 0 16px; }
+.stack { display: grid; gap: 8px; margin-top: 16px; max-height: 50vh; overflow: auto; padding: 3px; }
+.stack .quiet { justify-content: flex-start; }
+.danger { background: var(--danger); color: var(--surface); }
+#drop { min-height: 45vh; width: 100%; flex-direction: column; gap: 8px; padding: 28px 20px; border-radius: 32px; border: 3px dashed var(--line); background: var(--surface); color: var(--ink); white-space: normal; }
+#drop::before { content: ""; width: 128px; aspect-ratio: 1; border-radius: 38px; background: var(--art) center / 72% no-repeat var(--lit); }
+#drop b { font-size: 1.4rem; }
+#drop span { font-weight: 400; color: var(--soft); }
+dialog.editor { width: min(960px, 100%); height: 100dvh; max-height: 100dvh; flex-direction: column; }
+dialog.editor[open] { display: flex; }
+@media (min-width: 700px) { dialog.editor { height: 86vh; } }
+.editor textarea { flex: 1; min-height: 0; width: 100%; padding: 14px 16px; border: 1.5px solid var(--line); border-radius: 18px; background: transparent; color: var(--ink); font: 15px/1.5 ui-monospace, Menlo, Consolas, monospace; resize: none; tab-size: 4; }
+.row { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.row > :first-child { flex: 1; min-width: 0; }
+.stack input { margin-bottom: 4px; }
+.thrown { display: grid; gap: 8px; margin-bottom: 16px; }
+.thrown button { display: grid; justify-content: start; justify-items: start; gap: 2px; height: auto; padding: 12px 20px; text-align: left; border-radius: 20px; white-space: normal; overflow-wrap: anywhere; }
+.thrown small { font-weight: 400; color: var(--soft); }
 </style>
 </head>
 <body data-server="filer">
 <header class="bar many"><div>
-  <h1>Filer på telefonen</h1>
+  <h1 id="title">Filer på telefonen</h1>
   <button id="newFolder" class="quiet" hidden>Ny mapp</button>
   <a id="zip" class="button quiet" hidden>Hämta allt</a>
   <button id="pick" hidden>Ladda upp</button>
   <input id="files" type="file" multiple hidden>
 </div></header>
 <main>
+  <div class="tools" id="tools" hidden>
+    <input id="search" type="text" inputmode="search" enterkeyhint="search" autocomplete="off" placeholder="Sök" aria-label="Sök i den här mappen och alla under den">
+    <select id="sort" aria-label="Sortera"><option value="name">Namn</option><option value="new">Nyast först</option><option value="big">Störst först</option></select>
+    <button id="choose" class="quiet">Välj flera</button>
+  </div>
   <nav class="crumbs" id="crumbs" aria-label="Mappar"></nav>
   <div id="uploads" aria-live="polite"></div>
   <p id="error" class="notice error" role="alert" hidden></p>
+  <div id="undo" class="notice row" role="status" hidden><span id="undoText"></span><button class="quiet" id="undoButton">Ångra</button></div>
+  <button id="drop" hidden><b>Lämna in filer</b><span>Välj filer här, eller släpp dem i fönstret. Bara den som äger telefonen ser vad som har lämnats in.</span></button>
   <ul class="list" id="list" hidden></ul>
-  <div class="empty" id="empty" hidden><p><b>Här är det tomt</b></p><p class="soft" id="emptyHint"></p></div>
+  <div class="empty" id="empty" hidden><p><b id="emptyTitle"></b></p><p class="soft" id="emptyHint"></p></div>
+  <p class="soft" id="footer"></p>
+  <p id="trash" hidden><button class="quiet" id="openTrash">Papperskorgen</button></p>
 </main>
+<div id="chosen" hidden><b id="count" aria-live="polite"></b><button id="getChosen">Hämta</button><button id="moveChosen">Flytta</button><button id="deleteChosen">Ta bort</button><button id="stopChoosing" class="quiet">Klar</button></div>
 <script>
 const $ = id => document.getElementById(id);
 const send = (method, url, body) => fetch(url, { method, body, headers: { "X-Fickserver": "1" } });
-let path = "", canUpload = false;
+const q = encodeURIComponent;
+let path = "", data = { items: [] }, chosen = new Set(), choosing = false, turn = 0;
 
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
@@ -35,103 +81,426 @@ const el = (tag, props = {}, ...children) => {
   return node;
 };
 const join = (folder, name) => folder ? folder + "/" + name : name;
-const url = p => "/fil/" + p.split("/").map(encodeURIComponent).join("/");
+const parent = p => p.split("/").slice(0, -1).join("/");
+const last = p => p.split("/").pop();
+const url = (base, p) => base + p.split("/").map(q).join("/");
+const full = item => join(item.folder ?? path, item.name);
 const size = n => {
   if (n < 1000) return n + " byte";
   for (const unit of ["kB", "MB", "GB"]) { n /= 1000; if (n < 1000 || unit === "GB") return n.toLocaleString("sv", { maximumFractionDigits: n < 10 ? 1 : 0 }) + " " + unit; }
 };
 const fail = text => { $("error").textContent = text; $("error").hidden = !text; };
+const wait = ms => new Promise(done => setTimeout(done, ms));
+const reason = e => e instanceof TypeError ? "Telefonen svarar inte. Kontrollera att servern är igång." : e.message;
+
+// ---------- Listan ----------
 
 async function load() {
+  const mine = ++turn;
   // Den som redan är inloggad och öppnar QR-länken igen har koden kvar i adressen.
   if (location.hash.startsWith("#kod=")) history.replaceState(null, "", "/");
-  path = decodeURIComponent(location.hash.slice(1));
-  let data;
+  const next = decodeURIComponent(location.hash.slice(1));
+  if (next !== path) { $("search").value = ""; stopChoosing(); }
+  path = next;
+  const words = $("search").value.trim();
   try {
-    const answer = await send("GET", "/api/list?path=" + encodeURIComponent(path));
+    const answer = await send("GET", words ? `/api/search?path=${q(path)}&q=${q(words)}` : "/api/list?path=" + q(path));
     if (answer.status === 401) return location.reload();
     if (!answer.ok) throw new Error(answer.status === 404 ? "Mappen finns inte längre." : "Mappen kunde inte öppnas.");
-    data = await answer.json();
+    const found = await answer.json();
+    // Ett långsamt svar på en äldre fråga får inte skriva över ett nyare.
+    if (mine !== turn) return;
+    data = found;
   } catch (e) {
-    return fail(e instanceof TypeError ? "Telefonen svarar inte. Kontrollera att servern är igång." : e.message);
+    return mine === turn && fail(reason(e));
   }
   fail("");
-  canUpload = data.canUpload;
-  $("pick").hidden = $("newFolder").hidden = !canUpload;
-  $("zip").hidden = !data.items.length;
-  $("zip").href = "/zip?path=" + encodeURIComponent(path);
+  draw(words);
+}
+
+function draw(words = $("search").value.trim()) {
+  const { items, canUpload, canDelete, hidden } = data;
+  $("title").textContent = hidden ? "Lämna in filer" : "Filer på telefonen";
+  $("drop").hidden = !hidden;
+  $("pick").hidden = hidden || !canUpload;
+  $("newFolder").hidden = hidden || !canUpload;
+  $("tools").hidden = hidden || !items.length && !words;
+  $("zip").hidden = !items.length || !!words;
+  $("zip").href = "/zip?path=" + q(path);
+  $("moveChosen").hidden = $("deleteChosen").hidden = !canDelete;
 
   const parts = path ? path.split("/") : [];
   $("crumbs").hidden = !parts.length;
   $("crumbs").replaceChildren(...["Alla filer", ...parts].map((name, i) =>
-    el("button", { textContent: name, onclick: () => { location.hash = encodeURIComponent(parts.slice(0, i).join("/")); } })));
+    el("button", { textContent: name, onclick: () => { location.hash = q(parts.slice(0, i).join("/")); } })));
 
-  $("list").replaceChildren(...data.items.map(item => row(item, data.canDelete)));
-  $("list").hidden = !data.items.length;
-  $("empty").hidden = !!data.items.length;
-  $("emptyHint").textContent = canUpload ? "Ladda upp något, eller släpp filer i fönstret." : "Lägg till filer i appen på telefonen.";
+  const by = { name: () => 0, new: (a, b) => b.modified - a.modified, big: (a, b) => b.size - a.size }[$("sort").value];
+  show([...items].sort((a, b) => b.dir - a.dir || by(a, b)));
+  $("list").hidden = !items.length;
+  $("empty").hidden = hidden || !!items.length;
+  $("emptyTitle").textContent = words ? "Inget hittades" : "Här är det tomt";
+  $("emptyHint").textContent = words ? `Inget i den här mappen heter något med ”${words}”.`
+    : canUpload ? "Ladda upp något, eller släpp filer i fönstret." : "Lägg till filer i appen på telefonen.";
+  $("footer").textContent = data.more ? "Det finns fler träffar. Skriv mer för att hitta rätt." : data.free ? `${size(data.free)} ledigt på telefonen` : "";
+  $("trash").hidden = !data.trash;
 }
 
-function row(item, canDelete) {
-  const full = join(path, item.name);
+// Stora mappar ritas lite i taget, när man närmar sig slutet av det som syns.
+let rest = [];
+const more = new IntersectionObserver(seen => { if (seen.some(s => s.isIntersecting)) grow(); }, { rootMargin: "1200px" });
+function show(items) {
+  rest = items;
+  $("list").replaceChildren();
+  grow();
+}
+function grow() {
+  more.disconnect();
+  $("list").append(...rest.slice(0, 150).map(row));
+  rest = rest.slice(150);
+  if (rest.length) more.observe($("list").lastElementChild);
+}
+
+function row(item) {
+  const p = full(item);
   const ext = item.name.includes(".") ? item.name.split(".").pop().slice(0, 4) : "fil";
-  const info = item.dir ? "Mapp" : size(item.size) + (item.modified ? ", " + new Date(item.modified).toLocaleDateString("sv") : "");
-  const open = el("a", { className: "open", href: item.dir ? "#" + encodeURIComponent(full) : url(full) },
-    el("span", { className: "mark" + (item.dir ? " folder" : ""), textContent: item.dir ? "" : ext }),
-    el("span", {}, el("span", { className: "name", textContent: item.name }), el("small", { textContent: info })));
+  const info = [item.dir ? "Mapp" : size(item.size), !item.dir && item.modified && new Date(item.modified).toLocaleDateString("sv"), item.folder && "i " + item.folder].filter(Boolean).join(", ");
+  const mark = el("span", { className: "mark" + (item.dir ? " folder" : ""), textContent: item.dir ? "" : ext });
+  if (item.kind === "image" || item.kind === "video") {
+    const image = el("img", { loading: "lazy", alt: "", src: url("/tumme/", p) + "?v=" + item.modified });
+    image.onload = () => mark.replaceChildren(image);
+    image.onerror = () => image.remove();
+    // Bilden måste ligga i sidan för att webbläsaren ska vänta tills den behövs.
+    image.style.cssText = "position:absolute;opacity:0;width:44px;height:32px";
+    image.addEventListener("load", () => { image.style.cssText = ""; });
+    mark.append(image);
+  }
+  const text = el("span", {}, el("span", { className: "name", textContent: item.name }), el("small", { textContent: info }));
+  if (choosing) {
+    const box = el("input", { type: "checkbox", checked: chosen.has(p), onchange: () => { box.checked ? chosen.add(p) : chosen.delete(p); count(); } });
+    return el("li", {}, el("label", { className: "open" }, box, mark, text));
+  }
+  const open = el("a", { className: "open", href: item.dir ? "#" + q(p) : url("/fil/", p) }, mark, text);
   if (!item.dir) open.target = "_blank";
   const li = el("li", {}, open);
-  if (!item.dir) li.append(el("a", { className: "button icon", href: url(full) + "?ladda=1", textContent: "↓", title: "Hämta", ariaLabel: "Hämta " + item.name }));
-  if (canDelete) li.append(el("button", { className: "icon", textContent: "✕", title: "Ta bort", ariaLabel: "Ta bort " + item.name, onclick: async () => {
-    if (!confirm(`Ta bort ${item.name}${item.dir ? " och allt i mappen" : ""}? Det går inte att ångra.`)) return;
-    const answer = await send("POST", "/api/delete?path=" + encodeURIComponent(full));
-    await load();
-    if (!answer.ok) fail(await answer.text());
-  } }));
+  if (!item.dir) li.append(el("a", { className: "button icon", href: url("/fil/", p) + "?ladda=1", textContent: "↓", title: "Hämta", ariaLabel: "Hämta " + item.name }));
+  li.append(el("button", { className: "icon", textContent: "⋯", title: "Mer", ariaLabel: "Mer för " + item.name, onclick: () => menu(item) }));
   return li;
 }
 
-function upload(file, folder) {
-  const bar = el("progress", { max: 1, value: 0 });
-  const label = el("div", { textContent: file.name });
-  const box = el("div", { className: "notice" }, label, bar);
-  $("uploads").append(box);
+// ---------- Rutor ----------
+
+/** Visar en ruta. "fill" får rutan och en funktion som stänger den med ett svar. */
+function sheet(title, fill) {
   return new Promise(done => {
-    const request = new XMLHttpRequest();
-    request.open("PUT", `/api/upload?path=${encodeURIComponent(folder)}&name=${encodeURIComponent(file.name)}`);
-    request.setRequestHeader("X-Fickserver", "1");
-    request.upload.onprogress = e => { bar.value = e.loaded / e.total; };
-    request.onload = () => {
-      if (request.status < 300) box.remove();
-      else { bar.remove(); label.className = "error"; label.textContent = `${file.name}: ${request.responseText}`; }
-      done();
-    };
-    request.onerror = () => { bar.remove(); label.className = "error"; label.textContent = `${file.name}: anslutningen bröts`; done(); };
-    request.send(file);
+    const box = el("dialog", { className: "sheet" }, el("h2", { textContent: title }));
+    let result = null;
+    fill(box, value => { result = value; box.close(); });
+    box.onclose = () => { box.remove(); done(result); };
+    box.onclick = e => { if (e.target === box) box.close(); };
+    document.body.append(box);
+    box.showModal();
   });
 }
-async function uploadAll(files) {
-  const folder = path;
-  for (const file of files) await upload(file, folder);
+const buttons = (...all) => el("div", { className: "stack" }, ...all.map(([textContent, onclick, className = "quiet"]) => el("button", { textContent, onclick, className })));
+const askName = (title, value, action) => sheet(title, (box, close) => {
+  const input = el("input", { type: "text", value, ariaLabel: title });
+  const form = el("form", { method: "dialog", onsubmit: e => { e.preventDefault(); if (input.value.trim()) close(input.value.trim()); } }, input, buttons([action, undefined, ""]));
+  box.append(form);
+  // Markera namnet men inte filändelsen, så att den inte försvinner av misstag.
+  requestAnimationFrame(() => { input.focus(); const dot = value.lastIndexOf("."); input.setSelectionRange(0, dot > 0 ? dot : value.length); });
+});
+/** Delar en länk som fungerar utan kod. */
+async function share(item) {
+  const hours = await sheet("Länk till " + item.name, (box, close) => box.append(
+    el("p", { className: "soft", textContent: "Den som får länken kommer bara åt det här, och behöver ingen kod. Hur länge ska den gälla?" }),
+    buttons(["1 timme", () => close(1)], ["1 dag", () => close(24)], ["1 vecka", () => close(168)])));
+  if (!hours) return;
+  let link;
+  try {
+    const answer = await send("POST", `/api/link?path=${q(full(item))}&hours=${hours}`);
+    if (!answer.ok) throw new Error(await answer.text());
+    link = location.origin + await answer.text();
+  } catch (e) { return fail(reason(e)); }
+  const near = /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[|localhost$)|\.local$/.test(location.hostname);
+  await sheet("Länken är klar", (box, close) => {
+    const input = el("input", { type: "text", value: link, readOnly: true, ariaLabel: "Länk", onfocus: () => input.select() });
+    const copy = async e => {
+      input.select();
+      // Utan https finns inte det nya sättet att kopiera.
+      try { await navigator.clipboard.writeText(link); } catch { document.execCommand("copy"); }
+      e.target.textContent = "Kopierad";
+    };
+    box.append(el("p", { className: "soft", textContent: near ? "Fungerar för den som är på samma nätverk, så länge servern är igång." : "Fungerar så länge servern är igång." }),
+      input, buttons(["Kopiera", copy, ""], ...(navigator.share ? [["Dela", () => navigator.share({ url: link }).catch(() => {})]] : []), ["Klar", () => close()]));
+  });
+}
+
+/** Sant medan en öppnad text har ändrats men inte sparats. */
+let unsaved = () => false;
+const isText = item => !item.dir && item.size < 1e6 && /\.(txt|md|csv|tsv|json|xml|ya?ml|ini|conf|cfg|log|srt|vtt|html?|css|js|ts|py|sh|kt|java|c|h|sql|toml|env|bat)$/i.test(item.name);
+async function edit(item) {
+  const p = full(item);
+  let text;
+  try {
+    const answer = await fetch(url("/fil/", p), { cache: "no-store" });
+    if (!answer.ok) throw new Error("Filen kunde inte öppnas.");
+    // En fil med en annan teckenkodning skulle förstöras när den sparas.
+    try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await answer.arrayBuffer()); } catch { throw new Error("Filen är inte sparad som vanlig text, så den går inte att ändra här."); }
+  } catch (e) { return fail(reason(e)); }
+  // Textrutan har alltid bara \n. Windows-filer ska få tillbaka sina radslut.
+  const windows = text.includes("\r\n");
+  const mixed = /\r(?!\n)/.test(text) || windows && /(^|[^\r])\n/.test(text);
+  let { modified, size: length } = item;
+  await sheet(item.name, (box, close) => {
+    box.classList.add("editor");
+    const area = el("textarea", { value: text, spellcheck: false, ariaLabel: item.name });
+    let saved = area.value;
+    const status = el("span", { className: "soft", role: "status", textContent: mixed ? "Filen har olika sorters radbrytningar. De blir likadana när du sparar." : "" });
+    unsaved = () => area.value !== saved;
+    const save = el("button", { textContent: "Spara", onclick: async () => {
+      const now = area.value;
+      save.disabled = true;
+      status.className = "soft"; status.textContent = "Sparar";
+      try {
+        const answer = await send("PUT", `/api/text?path=${q(p)}&modified=${modified}&size=${length}`, windows ? now.replaceAll("\n", "\r\n") : now);
+        if (!answer.ok) throw new Error(answer.status === 401 ? "Logga in igen i en annan flik." : await answer.text());
+        ({ modified, size: length } = await answer.json());
+        saved = now;
+        status.textContent = "Sparat";
+      } catch (e) { status.className = "error"; status.textContent = reason(e); }
+      save.disabled = false;
+    } });
+    const leave = () => { if (!unsaved() || confirm("Stänga utan att spara?")) close(); };
+    area.oninput = () => { status.textContent = ""; };
+    box.oncancel = e => { e.preventDefault(); leave(); };
+    box.onkeydown = e => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save.click(); } };
+    box.append(area, el("div", { className: "row" }, status, el("button", { className: "quiet", textContent: "Stäng", onclick: leave }), save));
+    // Ett tryck utanför får inte kasta det man har skrivit.
+    requestAnimationFrame(() => { box.onclick = null; area.focus(); area.setSelectionRange(0, 0); });
+  });
+  unsaved = () => false;
   load();
 }
 
-$("pick").onclick = () => $("files").click();
-$("files").onchange = e => { uploadAll([...e.target.files]); e.target.value = ""; };
-$("newFolder").onclick = async () => {
-  const name = prompt("Vad ska mappen heta?");
-  if (!name) return;
-  const answer = await send("POST", `/api/mkdir?path=${encodeURIComponent(path)}&name=${encodeURIComponent(name)}`);
+const askDelete = (what, folder) => sheet(`Ta bort ${what}?`, (box, close) =>
+  box.append(el("p", { className: "soft", textContent: (folder ? "Allt i mappen följer med. " : "") + "Det ligger kvar i papperskorgen i två veckor." }),
+    buttons(["Ta bort", () => close(true), "danger"], ["Avbryt", () => close(false)])));
+
+function askFolder(moving) {
+  return sheet("Flytta till", (box, close) => {
+    const inside = el("div");
+    box.append(inside);
+    const open = async folder => {
+      const answer = await send("GET", "/api/list?path=" + q(folder)).catch(() => null);
+      if (!answer?.ok) return inside.replaceChildren(el("p", { className: "error", textContent: "Mappen kunde inte öppnas." }));
+      const folders = (await answer.json()).items.filter(i => i.dir && !moving.includes(join(folder, i.name)));
+      inside.replaceChildren(el("p", { className: "soft", textContent: folder || "Alla filer" }),
+        buttons(["Flytta hit", () => close(folder), ""], ...(folder ? [["Upp en nivå", () => open(parent(folder))]] : []), ...folders.map(i => [i.name, () => open(join(folder, i.name))])));
+    };
+    open(path);
+  });
+}
+
+async function change(requests) {
+  let problem = "";
+  for (const request of requests) {
+    try {
+      const answer = await send("POST", request);
+      if (!answer.ok) problem ||= await answer.text();
+    } catch (e) { problem ||= reason(e); break; }
+  }
+  stopChoosing();
   await load();
-  if (!answer.ok) fail(await answer.text());
+  if (problem) fail(problem);
+}
+/** Lägger i papperskorgen, och visar en knapp som hämtar tillbaka. */
+async function remove(all) {
+  const ids = [], stuck = [];
+  let problem = "";
+  for (const p of all) {
+    try {
+      const answer = await send("POST", "/api/delete?path=" + q(p)), text = await answer.text();
+      if (answer.ok) ids.push(text); else if (answer.status === 424) stuck.push(p); else problem ||= text;
+    } catch (e) { problem ||= reason(e); break; }
+  }
+  if (stuck.length && await sheet("Ta bort för gott?", (box, close) => box.append(
+    el("p", { className: "soft", textContent: `${stuck.length === 1 ? last(stuck[0]) : stuck.length + " saker"} går inte att lägga i papperskorgen, för mappen klarar inte att flytta filer. Det går inte att ångra.` }),
+    buttons(["Ta bort för gott", () => close(true), "danger"], ["Avbryt", () => close(false)])))) await change(stuck.map(p => `/api/delete?forever=1&path=${q(p)}`));
+  else { stopChoosing(); await load(); }
+  if (problem) fail(problem);
+  if (ids.length) offerUndo(ids);
+}
+let undoTimer;
+function offerUndo(ids) {
+  clearTimeout(undoTimer);
+  $("undoText").textContent = ids.length === 1 ? "Ligger i papperskorgen." : `${ids.length} saker ligger i papperskorgen.`;
+  $("undo").hidden = false;
+  $("undoButton").onclick = () => { $("undo").hidden = true; change(ids.map(id => "/api/trash/restore?id=" + id)); };
+  undoTimer = setTimeout(() => { $("undo").hidden = true; }, 15000);
+}
+$("openTrash").onclick = async () => {
+  let items, total;
+  try {
+    const answer = await send("GET", "/api/trash");
+    if (!answer.ok) throw new Error(await answer.text());
+    ({ items, total } = await answer.json());
+  } catch (e) { return fail(reason(e)); }
+  const days = item => Math.max(1, Math.ceil(14 - (Date.now() - item.deleted) / 864e5));
+  const wanted = await sheet("Papperskorgen", (box, close) => box.append(
+    el("p", { className: "soft", textContent: !items.length ? "Den är tom." : "Tryck på det du vill lägga tillbaka." + (total > items.length ? ` Här är de ${items.length} senaste av ${total}.` : "") }),
+    el("div", { className: "thrown" }, ...items.map(item => el("button", { className: "quiet", onclick: () => close(item.id) },
+      el("b", { textContent: last(item.path) }), el("small", { textContent: [parent(item.path) && "Låg i " + parent(item.path), item.dir ? "Mapp" : size(item.size), days(item) === 1 ? "tas bort inom ett dygn" : `${days(item)} dagar kvar`].filter(Boolean).join(", ") })))),
+    buttons(...(items.length ? [["Töm papperskorgen", () => close("empty"), "danger"]] : []), ["Stäng", () => close(null)])));
+  $("undo").hidden = true;
+  if (wanted === "empty") {
+    if (await sheet("Töm papperskorgen?", (box, close) => box.append(el("p", { className: "soft", textContent: "Allt i den försvinner för gott." }),
+      buttons(["Töm", () => close(true), "danger"], ["Avbryt", () => close(false)])))) change(["/api/trash/empty"]);
+  } else if (wanted) change(["/api/trash/restore?id=" + wanted]);
 };
-addEventListener("dragover", e => { e.preventDefault(); document.body.classList.toggle("dragging", canUpload); });
+const moveAll = async all => { const to = await askFolder(all); if (to !== null) change(all.map(p => `/api/move?path=${q(p)}&to=${q(to)}`)); };
+const zip = all => {
+  // Alla valda ligger i samma mapp, utom i sökresultat. Då blir det en zip per mapp.
+  const folders = Map.groupBy ? Map.groupBy(all, parent) : all.reduce((m, p) => m.set(parent(p), [...(m.get(parent(p)) ?? []), p]), new Map());
+  for (const [folder, files] of folders) el("a", { href: `/zip?path=${q(folder)}` + files.map(f => "&fil=" + q(last(f))).join(""), download: "" }).click();
+};
+
+async function menu(item) {
+  const p = full(item);
+  const wanted = await sheet(item.name, (box, close) => box.append(buttons(
+    ["Hämta" + (item.dir ? " som zip" : ""), () => close("get"), ""],
+    ["Dela med en länk", () => close("share")],
+    ...(data.canDelete && data.canUpload && isText(item) ? [["Ändra texten", () => close("edit")]] : []),
+    ...(data.canDelete ? [["Byt namn", () => close("name")], ["Flytta", () => close("move")], ["Ta bort", () => close("delete"), "danger"]] : []))));
+  if (wanted === "get") location.href = item.dir ? "/zip?path=" + q(p) : url("/fil/", p) + "?ladda=1";
+  if (wanted === "share") share(item);
+  if (wanted === "edit") edit(item);
+  if (wanted === "move") moveAll([p]);
+  if (wanted === "delete" && await askDelete(item.name, item.dir)) remove([p]);
+  if (wanted === "name") {
+    const name = await askName("Byt namn", item.name, "Spara");
+    if (name && name !== item.name) change([`/api/move?path=${q(p)}&name=${q(name)}`]);
+  }
+}
+
+// ---------- Välja flera ----------
+
+function count() {
+  $("count").textContent = chosen.size === 1 ? "1 vald" : `${chosen.size} valda`;
+  for (const id of ["getChosen", "moveChosen", "deleteChosen"]) $(id).disabled = !chosen.size;
+}
+function setChoosing(on) {
+  choosing = on;
+  chosen.clear();
+  $("chosen").hidden = !on;
+  document.body.classList.toggle("choosing", on);
+  count();
+}
+const stopChoosing = () => { if (choosing) { setChoosing(false); draw(); } };
+$("choose").onclick = () => { setChoosing(!choosing); draw(); };
+$("stopChoosing").onclick = stopChoosing;
+$("getChosen").onclick = () => zip([...chosen]);
+$("moveChosen").onclick = () => moveAll([...chosen]);
+$("deleteChosen").onclick = async () => {
+  if (await askDelete(chosen.size === 1 ? last([...chosen][0]) : `${chosen.size} valda`, data.items.some(i => i.dir && chosen.has(full(i))))) remove([...chosen]);
+};
+
+// ---------- Ladda upp ----------
+
+let busy = 0;
+/** Skickar en del av filen. Svarar med status 0 om anslutningen bröts. */
+const put = (address, body, progress) => new Promise(done => {
+  const request = new XMLHttpRequest();
+  request.open("PUT", address);
+  request.setRequestHeader("X-Fickserver", "1");
+  request.upload.onprogress = e => progress(e.loaded);
+  request.onload = () => done({ status: request.status, text: request.responseText });
+  request.onerror = request.onabort = () => done({ status: 0 });
+  request.send(body);
+});
+
+async function upload(file, folder) {
+  const bar = el("progress", { max: file.size || 1, value: 0 });
+  const label = el("span", { textContent: file.name });
+  const line = el("div", {}, label);
+  const box = el("div", { className: "notice" }, line, bar);
+  $("uploads").append(box);
+  const id = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join("");
+  const address = `/api/upload?path=${q(folder)}&id=${id}`;
+  const giveUp = text => {
+    bar.remove();
+    label.className = "error";
+    label.textContent = `${file.name}: ${text}`;
+    line.append(el("button", { textContent: "Försök igen", onclick: () => { box.remove(); uploadAll([{ file, folder }]); } }));
+  };
+  let offset = 0;
+  for (let tries = 0; ; tries++) {
+    const answer = await put(`${address}&name=${q(file.name)}&offset=${offset}&total=${file.size}`, offset ? file.slice(offset) : file, sent => { bar.value = offset + sent; });
+    if (answer.status >= 200 && answer.status < 300) return box.remove();
+    if (answer.status && answer.status !== 409) return giveUp(answer.status === 401 ? "logga in igen" : answer.text || "det gick inte");
+    if (tries >= 12) return giveUp("anslutningen bröts");
+    // Nätet försvann. Fråga hur mycket som kom fram och fortsätt därifrån.
+    label.textContent = `${file.name} väntar på telefonen`;
+    await wait(Math.min(1000 * (tries + 1), 10000));
+    try {
+      const state = await (await send("GET", address)).json();
+      if (state.done) return box.remove();
+      if (state.received > offset) tries = 0;
+      offset = state.received;
+      label.textContent = file.name;
+    } catch { /* Telefonen svarar inte än. Nästa varv försöker igen. */ }
+  }
+}
+
+/** Skickar tre åt gången, för många små filer går mycket fortare så. */
+async function uploadAll(jobs) {
+  if (!jobs.length) return;
+  busy++;
+  const queue = [...jobs];
+  await Promise.all([1, 2, 3].map(async () => { while (queue.length) { const job = queue.shift(); await upload(job.file, job.folder); } }));
+  busy--;
+  await load();
+  if (data.hidden && !$("uploads").children.length) $("uploads").append(el("p", { className: "notice", textContent: jobs.length === 1 ? "Filen är inlämnad. Tack!" : `${jobs.length} filer är inlämnade. Tack!` }));
+}
+const plain = files => { if (data.hidden) $("uploads").replaceChildren(); return [...files].map(file => ({ file, folder: path })); };
+
+/** Går igenom mappar som släpps i fönstret och skapar samma mappar på telefonen. */
+async function collect(entry, folder) {
+  if (entry.isFile) return [{ file: await new Promise((ok, no) => entry.file(ok, no)), folder }];
+  const inside = data.hidden ? folder : join(folder, entry.name);
+  // Finns mappen redan hamnar filerna i den.
+  if (!data.hidden) await send("POST", `/api/mkdir?path=${q(folder)}&name=${q(entry.name)}`);
+  const reader = entry.createReader(), jobs = [];
+  for (let part; (part = await new Promise((ok, no) => reader.readEntries(ok, no))).length;) for (const child of part) jobs.push(...await collect(child, inside));
+  return jobs;
+}
+
+$("pick").onclick = $("drop").onclick = () => $("files").click();
+$("files").onchange = e => { uploadAll(plain(e.target.files)); e.target.value = ""; };
+$("newFolder").onclick = async () => {
+  const name = await askName("Ny mapp", "", "Skapa");
+  if (name) change([`/api/mkdir?path=${q(path)}&name=${q(name)}`]);
+};
+addEventListener("dragover", e => { e.preventDefault(); document.body.classList.toggle("dragging", !!data.canUpload); });
 addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("dragging"); });
-addEventListener("drop", e => {
+addEventListener("drop", async e => {
   e.preventDefault();
   document.body.classList.remove("dragging");
-  if (canUpload) uploadAll([...e.dataTransfer.files]);
+  if (!data.canUpload) return;
+  const entries = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
+  if (!entries.some(x => x.isDirectory)) return uploadAll(plain(e.dataTransfer.files));
+  try {
+    const here = path, jobs = [];
+    for (const entry of entries) jobs.push(...await collect(entry, here));
+    uploadAll(jobs);
+  } catch { fail("Mappen kunde inte läsas."); }
 });
+addEventListener("paste", e => { if (data.canUpload && e.clipboardData.files.length) uploadAll(plain(e.clipboardData.files)); });
+addEventListener("beforeunload", e => { if (busy || unsaved()) e.preventDefault(); });
+
+let typing;
+$("search").oninput = () => { clearTimeout(typing); typing = setTimeout(load, 250); };
+$("sort").value = localStorage.sort ?? "name";
+$("sort").onchange = () => { localStorage.sort = $("sort").value; draw(); };
 addEventListener("hashchange", load);
 load();
 </script>

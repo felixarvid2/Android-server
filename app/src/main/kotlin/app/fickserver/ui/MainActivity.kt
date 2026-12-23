@@ -2,6 +2,7 @@ package app.fickserver.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -41,9 +42,11 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.fickserver.Interrupted
 import app.fickserver.app
 import app.fickserver.engine.ServerType
 import app.fickserver.programs.recipes
@@ -64,6 +68,9 @@ import app.fickserver.service.PhoneAddresses
 import app.fickserver.service.ProgramState
 import app.fickserver.service.PublicState
 import app.fickserver.service.ServerState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,7 +78,25 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // Appen tonar själv ut innehållet bakom knapparna längst ner.
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+        // Vrids telefonen har delningen redan tagits emot.
+        if (savedInstanceState == null) receive(intent)
         setContent { FickserverTheme { Main() } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
+    private fun receive(intent: Intent) {
+        // Öppnas appen från listan över senaste appar kommer den gamla delningen med en gång till.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        intent.getStringExtra(SHOW)?.let { app.show.value = it }
+        app.incoming.value = Incoming.from(intent) ?: return
+    }
+
+    companion object {
+        const val SHOW = "visa"
     }
 }
 
@@ -104,6 +129,19 @@ private fun Main() {
     val isProgram = programs.any { it.id == screen } || recipes.any { it.id == screen }
 
     BackHandler(screen != HOME, if (isProgram) leaveProgram else home)
+    val interrupted by app.interrupted.collectAsStateWithLifecycle()
+    val running = states.values.any { it.active } || programStates.values.any { it.active }
+    LaunchedEffect(running) {
+        if (running) app.interrupted.value = Interrupted()
+        // Android kan vara på väg att starta om servrarna själv.
+        delay(2_000)
+        app.noticeInterruption()
+    }
+    val asked by app.show.collectAsStateWithLifecycle()
+    LaunchedEffect(asked) {
+        ServerType.byId(asked)?.let { screen = it.id }
+        app.show.value = null
+    }
     val grid = rememberLazyGridState()
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
         SharedTransitionLayout(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -139,9 +177,32 @@ private fun Main() {
                     )
                     else -> HomeScreen(
                         states, configs, programs, programStates, public, addresses.local, insets, grid, shared, { screen = it }, toggle,
-                        { app.programs.toggle(it) },
-                    ) { screen = HELP }
+                        { app.programs.toggle(it) }, { screen = HELP },
+                        interrupted.servers.map { it.info.name } + programs.filter { it.id in interrupted.programs }.map { it.name },
+                    ) {
+                        interrupted.servers.forEach(toggle)
+                        interrupted.programs.forEach { app.programs.start(it) }
+                    }
                 } }
+            }
+            val incoming by app.incoming.collectAsStateWithLifecycle()
+            incoming?.let { files ->
+                val context = LocalContext.current
+                val done = { result: Incoming.Progress.Done ->
+                    if (result.added < files.count) Toast.makeText(context, "${result.added} av ${files.count} kunde läggas till", Toast.LENGTH_LONG).show()
+                    if (result.added > 0) {
+                        screen = result.type.id
+                        if (!app.servers.states.value.getValue(result.type).active) toggle(result.type)
+                    }
+                }
+                // Stängs rutan mitt i en stor kopia fortsätter den, och servern startar när den är klar.
+                var hidden by remember(files) { mutableStateOf(false) }
+                if (hidden) LaunchedEffect(files) {
+                    done(files.progress.filterIsInstance<Incoming.Progress.Done>().first())
+                    app.incoming.compareAndSet(files, null)
+                } else ShareSheet(files, {
+                    if (files.progress.value is Incoming.Progress.Copying) hidden = true else app.incoming.compareAndSet(files, null)
+                }, done)
             }
             val background = MaterialTheme.colorScheme.background
             Box(Modifier.fillMaxSize(), Alignment.BottomCenter) { Spacer(

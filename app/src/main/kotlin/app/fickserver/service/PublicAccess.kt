@@ -14,6 +14,7 @@ import app.fickserver.net.SshTarget
 import app.fickserver.net.SshTunnel
 import app.fickserver.net.UnknownServerException
 import app.fickserver.net.WrongLoginException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,10 +24,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
 import java.io.IOException
 import java.net.InetAddress
@@ -43,7 +46,10 @@ sealed interface PublicState {
 
 /** Håller servrarnas adresser på internet vid liv, och stänger dem när de inte ska finnas längre. */
 class PublicAccess(private val settings: Settings) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.e("Fickserver", "Oväntat fel i en länk", e) })
+
+    /** Räknas upp när telefonen får ett nytt nät. */
+    private val network = MutableStateFlow(0)
 
     /** En önskan om att nås från internet. Behöver bara scheme för att kunna visa adressen. */
     data class Wish(val method: PublicMethod, val port: Int, val scheme: String)
@@ -78,12 +84,30 @@ class PublicAccess(private val settings: Settings) {
         links[key] = Link(wish, job, holder)
     }
 
+    /**
+     * Telefonen har bytt nät eller kommit tillbaka på nätet. Gamla anslutningar är då döda, men det märks inte av
+     * sig självt på en minut eller två. Stäng dem och anslut igen direkt.
+     */
+    @Synchronized
+    fun networkChanged() {
+        network.update { it + 1 }
+        links.values.forEach { link -> link.tunnel.current?.let { scope.launch { it.close() } } }
+    }
+
+    /** Väntar en stund, men inte längre än tills nätet har ändrats. */
+    private suspend fun pause(millis: Long, since: Int) {
+        withTimeoutOrNull(millis) { network.first { it != since } }
+        // Låt det nya nätet komma igång.
+        delay(500)
+    }
+
     private fun set(key: String, new: PublicState) = state.update { it + (key to new) }
 
     private suspend fun keepTunnelOpen(key: String, wish: Wish, holder: Holder) {
         var pause = 2_000L
         while (true) {
             val job = coroutineContext
+            val seen = network.value
             try {
                 val tunnel = SshTunnel(target(wish), wish.port, settings.sshKey)
                 holder.current = tunnel
@@ -92,7 +116,7 @@ class PublicAccess(private val settings: Settings) {
                     if (job.isActive) set(key, PublicState.Open(url))
                     pause = 2_000L
                 }
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 job.ensureActive()
                 Log.w("Fickserver", "Tunneln bröts", e)
                 explain(e)?.let { return set(key, it) }
@@ -100,8 +124,8 @@ class PublicAccess(private val settings: Settings) {
             job.ensureActive()
             // Tjänsten kopplade ner eller nätet försvann. Försök igen med allt längre mellanrum.
             set(key, PublicState.Connecting(retrying = true))
-            delay(pause)
-            pause = minOf(pause * 2, 60_000L)
+            pause(pause, seen)
+            pause = if (network.value != seen) 2_000L else minOf(pause * 2, 60_000L)
         }
     }
 
@@ -123,7 +147,7 @@ class PublicAccess(private val settings: Settings) {
     }
 
     /** Fel som inte går över av sig själva. Null betyder att det är värt att försöka igen. */
-    private fun explain(e: IOException) = when (e) {
+    private fun explain(e: Exception) = when (e) {
         is UnknownServerException -> PublicState.Failed("Jämför nyckeln med den som servern visar när du kör ssh-keygen -lf på dess publika nyckel.", e.fingerprint)
         is ChangedServerException -> PublicState.Failed(
             "Servern har en annan nyckel än väntat. Någon kan försöka läsa trafiken, så anslutningen avbröts.",
@@ -136,6 +160,7 @@ class PublicAccess(private val settings: Settings) {
         var router: Router? = null
         try {
             while (true) {
+                val seen = network.value
                 try {
                     val local = LocalNetwork.findAddress() ?: throw NoRouterException()
                     val found = Router.find(InetAddress.getByName(local))
@@ -150,11 +175,11 @@ class PublicAccess(private val settings: Settings) {
                     // Var länken redan igång kan det vara ett tillfälligt avbrott.
                     if (router == null) return set(key, PublicState.Failed(explainRouter(e)))
                     set(key, PublicState.Connecting(retrying = true))
-                    delay(60_000)
+                    pause(60_000, seen)
                     continue
                 }
                 // Öppningen gäller en timme. Förnya i god tid, och upptäck om adressen har bytts.
-                delay(Router.LEASE * 1_000L / 3)
+                pause(Router.LEASE * 1_000L / 3, seen)
             }
         } finally {
             withContext(NonCancellable) { router?.let { runCatching { it.close(wish.port) } } }
